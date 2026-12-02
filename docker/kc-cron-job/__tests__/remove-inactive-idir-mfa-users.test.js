@@ -19,10 +19,24 @@ vi.mock('async', () => ({
   })
 }));
 
+const getKcEnvPgClientMock = vi.fn(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn() }));
+const fetchCleanupConfigMock = vi.fn(async () => []);
+const sweepStaleCustomRealmUsersMock = vi.fn(async () => 0);
+const notifyRealmOwnersMock = vi.fn();
+
 vi.mock('../helpers.js', () => ({
   getPgClient: getPgClientMock,
+  getKcEnvPgClient: getKcEnvPgClientMock,
   sendRcNotification: sendRcNotificationMock,
-  deleteLegacyData: deleteLegacyDataMock
+  deleteLegacyData: deleteLegacyDataMock,
+  log: vi.fn(),
+  handleError: vi.fn()
+}));
+
+vi.mock('../utils/custom-realm-helpers.js', () => ({
+  fetchCleanupConfig: fetchCleanupConfigMock,
+  sweepStaleCustomRealmUsers: sweepStaleCustomRealmUsersMock,
+  notifyRealmOwners: notifyRealmOwnersMock
 }));
 
 vi.mock('../utils/inactive-user-helpers.js', () => ({
@@ -30,9 +44,9 @@ vi.mock('../utils/inactive-user-helpers.js', () => ({
 }));
 
 vi.mock('@azure/msal-node', () => ({
-  ConfidentialClientApplication: vi.fn(() => ({
-    acquireTokenByClientCredential: acquireTokenByClientCredentialMock
-  }))
+  ConfidentialClientApplication: vi.fn(function () {
+    return { acquireTokenByClientCredential: acquireTokenByClientCredentialMock };
+  })
 }));
 
 vi.mock('axios', () => ({
@@ -70,6 +84,8 @@ describe('remove-inactive-idir-mfa-users script', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     parallelResults = [];
+    fetchCleanupConfigMock.mockResolvedValue([]);
+    sweepStaleCustomRealmUsersMock.mockResolvedValue(0);
   });
 
   it('wires all environment runners with expected options', async () => {
@@ -95,13 +111,50 @@ describe('remove-inactive-idir-mfa-users script', () => {
     expect(lastCall[3]).toBe(40000);
   });
 
+  it('sends one summary notification per realm covering every user disabled during the run', async () => {
+    fetchCleanupConfigMock.mockResolvedValue([
+      { name: 'realm-1', notifyOnDeletion: true, notifications: ['owner1@example.com'] },
+      { name: 'realm-2', notifyOnDeletion: true, notifications: ['owner2@example.com'] }
+    ]);
+    const disabledUserA = { id: 'user-a' };
+    const disabledUserB = { id: 'user-b' };
+    const disabledUserC = { id: 'user-c' };
+    removeStaleUsersByEnvMock.mockImplementation((env, pgClient, runnerName, startFrom, callback, opts) => {
+      const { disabledUsersByRealm } = opts.customRealmCleanup;
+      if (runnerName === 'dev') {
+        disabledUsersByRealm.set('realm-1', [disabledUserA]);
+      }
+      if (runnerName === 'test') {
+        const existing = disabledUsersByRealm.get('realm-1') || [];
+        disabledUsersByRealm.set('realm-1', [...existing, disabledUserB]);
+        disabledUsersByRealm.set('realm-2', [disabledUserC]);
+      }
+      callback(null, { runnerName });
+    });
+
+    await importScript();
+
+    expect(notifyRealmOwnersMock).toHaveBeenCalledTimes(2);
+    expect(notifyRealmOwnersMock).toHaveBeenCalledWith(
+      { name: 'realm-1', notifyOnDeletion: true, notifications: ['owner1@example.com'] },
+      [disabledUserA, disabledUserB]
+    );
+    expect(notifyRealmOwnersMock).toHaveBeenCalledWith(
+      { name: 'realm-2', notifyOnDeletion: true, notifications: ['owner2@example.com'] },
+      [disabledUserC]
+    );
+  });
+
   it('sends success notification when no runner errors are reported', async () => {
+    sweepStaleCustomRealmUsersMock.mockResolvedValue(3);
     await importScript({ results: [{ value: { runnerName: 'dev' } }, { value: { runnerName: 'test' } }] });
 
+    expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 7);
     expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
     const [jobName, message, hasError] = sendRcNotificationMock.mock.calls[0];
     expect(jobName).toBe('cron-remove-inactive-idir-mfa-users');
     expect(message).toContain('Successfully removed inactive IDIR MFA users');
+    expect(message).toContain('Swept 3 previously disabled custom realm user(s) for deletion.');
     expect(hasError).toBeFalsy();
   });
 
@@ -117,13 +170,13 @@ describe('remove-inactive-idir-mfa-users script', () => {
   it('uses retention env override when provided', async () => {
     await importScript({ retentionDays: 45 });
 
-    expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 45);
+    expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 45, 'AND deleted = true');
   });
 
   it('defaults retention days to 60 when env value is missing', async () => {
     await importScript();
 
-    expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 60);
+    expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 60, 'AND deleted = true');
   });
 
   it('exposes skip/delete callbacks in opts with expected decisions', async () => {

@@ -104,6 +104,26 @@ export function getPgClient() {
 }
 
 /**
+ * Returns a read-only PostgreSQL client connected directly to a given Keycloak environment's own
+ * application database (as opposed to {@link getPgClient}, which connects to this job's own
+ * tracking database). Used to look up `federated_identity` rows efficiently by exact
+ * `federated_user_id` match, instead of paginating the Keycloak Admin REST API.
+ * @param {string} env - Environment name (e.g. 'dev', 'test', 'prod')
+ * @returns {pg.Client} - Returns a new PostgreSQL client instance for the Keycloak env database
+ */
+export function getKcEnvPgClient(env) {
+  const prefix = `${env.toUpperCase()}_KC`;
+  return new Client({
+    host: process.env[`${prefix}_PGHOST`] || 'localhost',
+    port: Number.parseInt(process.env[`${prefix}_PGPORT`] || '5432'),
+    user: process.env[`${prefix}_PGUSER`] || 'postgres',
+    password: process.env[`${prefix}_PGPASSWORD`] || 'postgres',
+    database: process.env[`${prefix}_PGDATABASE`] || 'ssokeycloak',
+    ssl: process.env.NODE_ENV === 'local' ? false : { rejectUnauthorized: false }
+  });
+}
+
+/**
  * @param {string} cronName - Name of the cron job
  * @param {string} message - Message to be sent in the notification
  * @param {Error} [err] - Optional error object to include in the notification
@@ -135,15 +155,18 @@ export function handleError(error) {
 /**
  * @param {string} tableName - Name of the table to delete old logs from
  * @param {number} retentionPeriodDays - Number of days to retain logs before deletion
+ * @param {string} [extraWhere] - Optional extra SQL condition (e.g. `AND deleted = true`) to avoid
+ *   purging rows that are still pending a later stage (e.g. disabled custom realm users awaiting
+ *   their retention period before deletion).
  * @returns {Promise<void>} - Returns a promise that resolves when the deletion is complete
  */
-export async function deleteLegacyData(tableName, retentionPeriodDays) {
+export async function deleteLegacyData(tableName, retentionPeriodDays, extraWhere = '') {
   console.info('Removing old logs from database...');
   let client;
   try {
     client = getPgClient();
     await client.connect();
-    const query = `DELETE from ${tableName} where timestamp < NOW() - INTERVAL '${retentionPeriodDays} DAYS';`;
+    const query = `DELETE from ${tableName} where timestamp < NOW() - INTERVAL '${retentionPeriodDays} DAYS' ${extraWhere};`;
     console.info(`Running delete query: ${query}`);
     await client.query(query);
     console.info('Completed running delete query');

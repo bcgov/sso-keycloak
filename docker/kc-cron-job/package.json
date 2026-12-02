@@ -11,10 +11,10 @@
     "lint": "eslint . --ext .js"
   },
   "dependencies": {
-    "@azure/msal-node": "^5.4.3",
+    "@azure/msal-node": "^7.2.3",
     "@keycloak/keycloak-admin-client": "^26.0.7",
     "async": "^3.2.4",
-    "axios": "^1.16.0",
+    "axios": "^1.21.1",
     "easy-soap-request": "^5.10.0",
     "jsonwebtoken": "^9.0.3",
     "jws": "^4.0.1",
@@ -32,13 +32,20 @@
     "eslint-plugin-prettier": "^5.5.3",
     "globals": "^17.4.0",
     "prettier": "^3.6.2",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
   },
   "resolutions": {
     "flatted": "^3.4.2",
     "picomatch": "^4.0.4",
-    "vite": "^7.3.5",
+    "vite": "^7.3.8",
     "form-data": "^4.0.6",
-    "brace-expansion": "^5.0.7"
+    "brace-expansion": "^5.0.12",
+    "minimatch": "^11.0.8",
+    "cross-spawn": "^7.1.0",
+    "axios": "^1.21.1",
+    "postcss": "^8.5.23",
+    "nanoid": "^3.3.18",
+    "source-map-js": "^1.2.2",
+    "follow-redirects": "^1.16.2"
   }
 }

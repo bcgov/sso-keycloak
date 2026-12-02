@@ -2,8 +2,14 @@ import { vi, expect, describe, it, beforeEach } from 'vitest';
 import {
   removeUserFromCssApp,
   MAX_DELETED_USERS_PER_RUNNER,
-  removeStaleUsersByEnv
+  removeStaleUsersByEnv,
+  deleteUserAndRecordData
 } from '../utils/inactive-user-helpers.js';
+import {
+  findCustomRealmLinkedUsers,
+  disableCustomRealmUser,
+  notifyRealmOwners
+} from '../utils/custom-realm-helpers.js';
 import axios from 'axios';
 
 const pgMock = {
@@ -33,6 +39,12 @@ const clientRoles = [
 
 vi.mock('../utils/bceid-webservice.js', () => ({
   checkUserExistsAtIDIM: vi.fn(() => Promise.resolve('notexists'))
+}));
+
+vi.mock('../utils/custom-realm-helpers.js', () => ({
+  findCustomRealmLinkedUsers: vi.fn(() => Promise.resolve([])),
+  disableCustomRealmUser: vi.fn(() => Promise.resolve(null)),
+  notifyRealmOwners: vi.fn()
 }));
 
 vi.mock('pg', async () => {
@@ -200,5 +212,91 @@ describe('removeStaleUsersByEnv', () => {
     expect(axios.delete).toHaveBeenCalled();
     const firstCallURL = axios.delete.mock.calls[0][0];
     expect(firstCallURL).toContain(`/users/${mockUser.attributes.idir_user_guid}`);
+  });
+});
+
+describe('deleteUserAndRecordData custom realm cascade', () => {
+  const adminClient = {
+    users: {
+      find: vi.fn(() => Promise.resolve([])),
+      del: vi.fn(() => Promise.resolve(true))
+    }
+  };
+  const pgClient = { query: vi.fn(() => Promise.resolve()) };
+  const customRealmCleanup = {
+    kcPgClient: { query: vi.fn() },
+    realmConfigs: [
+      { name: 'realm-1', notifyOnDeletion: true, notifications: ['owner1@example.com'] },
+      { name: 'realm-2', notifyOnDeletion: true, notifications: ['owner2@example.com'] }
+    ],
+    tableName: 'kc_deleted_idir_users',
+    disabledUsersByRealm: new Map()
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    adminClient.users.del.mockResolvedValue(true);
+    adminClient.users.find.mockResolvedValue([]);
+    customRealmCleanup.disabledUsersByRealm.clear();
+  });
+
+  it('does nothing when no custom realm cleanup config is provided', async () => {
+    await deleteUserAndRecordData('idir', makeMockUser(), adminClient, 'dev', pgClient, 'INSERT SQL', 'runner');
+    expect(findCustomRealmLinkedUsers).not.toHaveBeenCalled();
+  });
+
+  it('skips the cascade when the user has no usable guid', async () => {
+    const userWithoutGuid = { ...makeMockUser(), attributes: {} };
+    await deleteUserAndRecordData(
+      'idir',
+      userWithoutGuid,
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+    expect(findCustomRealmLinkedUsers).not.toHaveBeenCalled();
+  });
+
+  it('disables every matching custom realm user found for the deleted guid', async () => {
+    findCustomRealmLinkedUsers.mockResolvedValueOnce([
+      { userId: 'user-a', realmName: 'realm-1' },
+      { userId: 'user-b', realmName: 'realm-2' }
+    ]);
+    const disabledUserA = { id: 'user-a', username: 'user-a@realm-1' };
+    const disabledUserB = { id: 'user-b', username: 'user-b@realm-2' };
+    disableCustomRealmUser.mockResolvedValueOnce(disabledUserA).mockResolvedValueOnce(disabledUserB);
+
+    await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(findCustomRealmLinkedUsers).toHaveBeenCalledWith(
+      customRealmCleanup.kcPgClient,
+      String(mockUser.attributes.idir_user_guid).toLowerCase(),
+      'idir',
+      ['realm-1', 'realm-2']
+    );
+    expect(disableCustomRealmUser).toHaveBeenCalledTimes(2);
+    expect(disableCustomRealmUser).toHaveBeenCalledWith(
+      adminClient,
+      'realm-1',
+      'user-a',
+      'dev',
+      pgClient,
+      'kc_deleted_idir_users'
+    );
+    expect(notifyRealmOwners).not.toHaveBeenCalled();
+    expect(customRealmCleanup.disabledUsersByRealm.get('realm-1')).toEqual([disabledUserA]);
+    expect(customRealmCleanup.disabledUsersByRealm.get('realm-2')).toEqual([disabledUserB]);
   });
 });

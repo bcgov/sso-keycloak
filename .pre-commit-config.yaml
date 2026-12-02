@@ -18,6 +18,7 @@ repos:
       - id: prettier
         name: Format js files with prettier
         files: scripts/.*$|docker/kc-cron-job/.*$
+        language_version: system
   # - repo: local
   #   hooks:
   #     - id: java-formatter

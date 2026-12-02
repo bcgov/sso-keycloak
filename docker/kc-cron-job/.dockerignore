@@ -1,5 +1,11 @@
 node_modules
 npm-debug.log
 __tests__
-jest.config.js
+vitest.config.js
+eslint.config.js
+.prettierrc
 .env
+.env.example
+.git
+backup-container
+README.md

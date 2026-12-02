@@ -1,9 +1,12 @@
-FROM node:22-alpine
+FROM node:26.14.0-alpine
+
+RUN npm install --global yarn@1.22.22
 
 WORKDIR /usr/src/app
 
-COPY package*.json ./
+COPY package.json yarn.lock ./
 
-RUN npm install
+RUN yarn install --frozen-lockfile --ignore-scripts
 
-COPY . .
+COPY *.js ./
+COPY utils ./utils

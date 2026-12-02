@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { getAdminClient, log, handleError } from '../helpers.js';
+import { findCustomRealmLinkedUsers, disableCustomRealmUser } from './custom-realm-helpers.js';
 import _ from 'lodash';
 
 /** @typedef {import('@keycloak/keycloak-admin-client/lib/defs/userRepresentation.js').default} UserRepresentation */
@@ -78,8 +79,22 @@ export async function removeUserFromRealmRegistryApp(userId) {
  * @param {import('pg').Client} pgClient - PostgreSQL client instance
  * @param {string} insertSql - Parameterised SQL INSERT statement for recording deleted users
  * @param {string} runnerName - Name of the runner (e.g. 'dev', 'test', 'prod-01')
+ * @param {object} [customRealmCleanup] - Optional config to also cascade deletion into opted-in custom realms
+ * @param {import('pg').Client} customRealmCleanup.kcPgClient - Connected PostgreSQL client for this Keycloak environment's own database
+ * @param {import('./custom-realm-helpers.js').CleanupRealmConfig[]} customRealmCleanup.realmConfigs - Opted-in custom realm configs (name + notification preferences) to search for a matching federated identity link
+ * @param {string} customRealmCleanup.tableName - Tracking table to write disablement records to (same table the base job uses)
+ * @param {Map<string, UserRepresentation[]>} [customRealmCleanup.disabledUsersByRealm] - Shared accumulator that disabled users are appended to, keyed by realm name, so the caller can send a single per-realm summary notification once the whole run completes (instead of one notification per user)
  */
-export async function deleteUserAndRecordData(realm, user, adminClient, env, pgClient, insertSql, runnerName) {
+export async function deleteUserAndRecordData(
+  realm,
+  user,
+  adminClient,
+  env,
+  pgClient,
+  insertSql,
+  runnerName,
+  customRealmCleanup
+) {
   const idirUserGuid = String(user?.attributes?.idir_user_guid || '').toLowerCase();
 
   const deletedFromRealm = await removeRealmUserFromKc(adminClient, realm, user.id);
@@ -141,6 +156,36 @@ export async function deleteUserAndRecordData(realm, user, adminClient, env, pgC
       log(`[${runnerName}] ${inactiveStdUser.username} has been deleted from ${env} environment`);
     } else log(`[${runnerName}] ${inactiveStdUser.username} could not be deleted from standard realm`);
   }
+  if (customRealmCleanup?.realmConfigs?.length && idirUserGuid) {
+    const involvedRealms = customRealmCleanup.realmConfigs.map((realmConfig) => realmConfig.name);
+    const matches = await findCustomRealmLinkedUsers(
+      customRealmCleanup.kcPgClient,
+      idirUserGuid,
+      realm,
+      involvedRealms
+    );
+
+    for (const { userId, realmName } of matches) {
+      const disabledUser = await disableCustomRealmUser(
+        adminClient,
+        realmName,
+        userId,
+        env,
+        pgClient,
+        customRealmCleanup.tableName
+      );
+      if (disabledUser) {
+        log(
+          `[${runnerName}] disabled user ${userId} in custom realm ${realmName} (linked to ${idirUserGuid}@${realm})`
+        );
+        if (customRealmCleanup.disabledUsersByRealm) {
+          const disabledUsers = customRealmCleanup.disabledUsersByRealm.get(realmName) || [];
+          disabledUsers.push(disabledUser);
+          customRealmCleanup.disabledUsersByRealm.set(realmName, disabledUsers);
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -154,6 +199,7 @@ export async function deleteUserAndRecordData(realm, user, adminClient, env, pgC
  * @param {string} options.realm - Keycloak realm to query (e.g. 'azureidir', 'idir')
  * @param {(user: UserRepresentation) => Promise<boolean>} options.shouldSkip - Callback function to determine if a user should be skipped
  * @param {(user: UserRepresentation, adminClient: KeycloakAdminClient, env: string) => Promise<boolean>} options.shouldDelete - Callback function to determine if a user should be deleted
+ * @param {object} [options.customRealmCleanup] - Optional config to also cascade deletion into opted-in custom realms
  * @returns {Promise<number>} - Returns the number of users deleted in the current batch
  */
 export async function processUserBatch(
@@ -163,14 +209,14 @@ export async function processUserBatch(
   pgClient,
   insertSql,
   runnerName,
-  { realm, shouldSkip, shouldDelete }
+  { realm, shouldSkip, shouldDelete, customRealmCleanup }
 ) {
   let count = 0;
   for (const user of users) {
     if (await shouldSkip(user)) continue;
 
     if (await shouldDelete(user, adminClient, env)) {
-      await deleteUserAndRecordData(realm, user, adminClient, env, pgClient, insertSql, runnerName);
+      await deleteUserAndRecordData(realm, user, adminClient, env, pgClient, insertSql, runnerName, customRealmCleanup);
       log(`[${runnerName}] ${user.username} has been deleted`);
       count++;
       if (count >= MAX_DELETED_USERS_PER_RUNNER) break;
@@ -202,6 +248,11 @@ export function shouldStopProcessing(count, total, max, deletedUserCount) {
  * @param {string} options.insertSql - Parameterised SQL INSERT statement for recording deleted users
  * @param {(user: object) => Promise<boolean>} options.shouldSkip - Callback function to determine if a user should be skipped
  * @param {(user: object, adminClient: object, env: string) => Promise<boolean>} options.shouldDelete - Callback function to determine if a user should be deleted
+ * @param {object} [options.customRealmCleanup] - Optional config to also cascade deletion into opted-in custom realms
+ * @param {import('pg').Client} options.customRealmCleanup.kcPgClient - Connected PostgreSQL client for this Keycloak environment's own database
+ * @param {import('./custom-realm-helpers.js').CleanupRealmConfig[]} options.customRealmCleanup.realmConfigs - Opted-in custom realm configs (name + notification preferences) to search for a matching federated identity link
+ * @param {string} options.customRealmCleanup.tableName - Tracking table to write disablement records to (same table the base job uses)
+ * @param {Map<string, UserRepresentation[]>} [options.customRealmCleanup.disabledUsersByRealm] - Shared accumulator that disabled users are appended to, keyed by realm name
  */
 export async function removeStaleUsersByEnv(
   env,
@@ -209,7 +260,7 @@ export async function removeStaleUsersByEnv(
   runnerName,
   startFrom,
   callback,
-  { realm, insertSql, shouldSkip, shouldDelete }
+  { realm, insertSql, shouldSkip, shouldDelete, customRealmCleanup }
 ) {
   try {
     let deletedUserCount = 0;
@@ -229,10 +280,10 @@ export async function removeStaleUsersByEnv(
       const usersDeleted = await processUserBatch(users, adminClient, env, pgClient, insertSql, runnerName, {
         realm,
         shouldSkip,
-        shouldDelete
+        shouldDelete,
+        customRealmCleanup
       });
       deletedUserCount += usersDeleted;
-
       if (shouldStopProcessing(count, total, max, deletedUserCount)) break;
 
       await adminClient.reauth();

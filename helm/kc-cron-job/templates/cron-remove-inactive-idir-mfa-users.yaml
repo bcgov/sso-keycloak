@@ -35,13 +35,18 @@ spec:
                     create table if not exists public.kc_deleted_idir_mfa_users (
                         id serial NOT NULL,
                         timestamp timestamp with time zone default current_timestamp,
-                        realm varchar(20),
+                        realm varchar(100),
                         environment varchar(50),
                         user_data jsonb,
                         realm_roles TEXT [],
                         client_roles TEXT [],
-                        css_app_deleted BOOLEAN NOT NULL default false
+                        css_app_deleted BOOLEAN NOT NULL default false,
+                        disabled_at timestamp with time zone,
+                        deleted BOOLEAN NOT NULL default true
                     );
+                    alter table public.kc_deleted_idir_mfa_users alter column realm type varchar(100);
+                    alter table public.kc_deleted_idir_mfa_users add column if not exists disabled_at timestamp with time zone;
+                    alter table public.kc_deleted_idir_mfa_users add column if not exists deleted BOOLEAN NOT NULL default true;
                   EOF
               env:
                 - name: PGHOST
@@ -125,6 +130,54 @@ spec:
                     secretKeyRef:
                       name: kc-cron-job-secret
                       key: prod-kc-password
+
+                # Read-only direct DB access to each Keycloak environment's own application
+                # database, used to look up federated_identity links for the custom realm cascade.
+                - name: DEV_KC_PGHOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: dev-kc-pghost
+                - name: DEV_KC_PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: dev-kc-pguser
+                - name: DEV_KC_PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: dev-kc-pgpassword
+                - name: TEST_KC_PGHOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: test-kc-pghost
+                - name: TEST_KC_PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: test-kc-pguser
+                - name: TEST_KC_PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: test-kc-pgpassword
+                - name: PROD_KC_PGHOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: prod-kc-pghost
+                - name: PROD_KC_PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: prod-kc-pguser
+                - name: PROD_KC_PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: prod-kc-pgpassword
 
                 - name: MS_GRAPH_API_AUTHORITY_DEV
                   valueFrom:
@@ -221,6 +274,26 @@ spec:
                     secretKeyRef:
                       name: kc-cron-job-secret
                       key: realm-registry-url
+                - name: CHES_TOKEN_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: ches-token-endpoint
+                - name: CHES_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: ches-username
+                - name: CHES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: ches-password
+                - name: CHES_API_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: ches-api-endpoint
                 - name: RC_WEBHOOK
                   valueFrom:
                     secretKeyRef:
@@ -231,6 +304,11 @@ spec:
                     secretKeyRef:
                       name: kc-cron-job-secret
                       key: inactive-idir-users-retention-days
+                - name: CUSTOM_REALM_USER_DISABLE_DAYS
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: custom-realm-user-disable-days
                 - name: NAMESPACE
                   value: {{ .Values.namespace.rmInactiveUsers }}
                 - name: MAX_DELETED_USERS_PER_RUNNER
