@@ -1,6 +1,6 @@
 FROM node:26.14.0-alpine
 
-RUN npm install --global yarn@1.22.22
+RUN npm install --global --ignore-scripts yarn@1.22.22
 
 WORKDIR /usr/src/app
 

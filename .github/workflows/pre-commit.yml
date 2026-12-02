@@ -31,6 +31,10 @@ jobs:
           asdf plugin update --all
           asdf install
           asdf reshim
+          # Set a global fallback nodejs version so asdf's node shim also
+          # resolves outside the repo (e.g. pre-commit's hook repo clones),
+          # where there is no local .tool-versions to find.
+          asdf global nodejs "$(awk '$1 == "nodejs" { print $2 }' .tool-versions)"
       - name: Rerun Pre-Commit Hooks on CI
         run: |
           pip install -r requirements.txt
