@@ -25,17 +25,16 @@ const GUID_REGEX = /^[0-9a-f]{32}$/i;
  * the realm names returned are the "involved custom realms" that get searched for cascading
  * federated identity links whenever a base idir/azureidir user is found to no longer exist
  * upstream.
+ * Deliberately does not swallow errors: an empty array must only ever mean "no realms opted in",
+ * never "the registry was unreachable". Callers must treat a thrown error as reason to block
+ * parent-account deletion for this run, since silently proceeding with no realm configs would
+ * permanently skip the cascade for any user deleted while the registry was down.
  * @returns {Promise<CleanupRealmConfig[]>} - Returns the list of opted-in realms
  */
 export async function fetchCleanupConfig() {
-  try {
-    const headers = { Authorization: process.env.REALM_REGISTRY_AUTH_SECRET };
-    const res = await axios.get(`${process.env.REALM_REGISTRY_URL}/api/users/cleanup`, { headers });
-    return res.data?.realms || [];
-  } catch (err) {
-    handleError(err);
-    return [];
-  }
+  const headers = { Authorization: process.env.REALM_REGISTRY_AUTH_SECRET };
+  const res = await axios.get(`${process.env.REALM_REGISTRY_URL}/api/users/cleanup`, { headers });
+  return res.data?.realms || [];
 }
 
 /**
@@ -168,9 +167,18 @@ export async function disableCustomRealmUser(adminClient, realm, userId, env, pg
  * @param {KeycloakAdminClient} adminClient - Keycloak admin client instance for this environment
  * @param {number} disableRetentionDays - Number of days a user must stay disabled before deletion
  * @param {string} tableName - Tracking table to sweep (`kc_deleted_idir_users` or `kc_deleted_idir_mfa_users`)
+ * @param {string[]} [failures] - Optional accumulator that per-row deletion failure messages are pushed to, so the
+ *   caller can surface them (e.g. in job status notifications) instead of them only being logged
  * @returns {Promise<number>} - Number of users deleted
  */
-export async function sweepDisabledCustomRealmUsers(pgClient, env, adminClient, disableRetentionDays, tableName) {
+export async function sweepDisabledCustomRealmUsers(
+  pgClient,
+  env,
+  adminClient,
+  disableRetentionDays,
+  tableName,
+  failures = []
+) {
   const selectResult = await pgClient.query({
     text: `SELECT id, realm, user_data FROM ${tableName}
            WHERE environment = $1 AND deleted = false
@@ -186,7 +194,9 @@ export async function sweepDisabledCustomRealmUsers(pgClient, env, adminClient, 
     const userData = typeof row.user_data === 'string' ? JSON.parse(row.user_data) : row.user_data;
     const deleted = await removeRealmUserFromKc(adminClient, row.realm, userData.id);
     if (!deleted) {
-      log(`[${env}] could not delete tracked disabled user ${userData.username} from realm ${row.realm}`);
+      const msg = `[${env}] could not delete tracked disabled user ${userData.username} from realm ${row.realm}`;
+      log(msg);
+      failures.push(msg);
       continue;
     }
 
@@ -256,7 +266,16 @@ export async function sweepStaleCustomRealmUsers(tableName, disableRetentionDays
       await pgClient.connect();
       const adminClient = await getAdminClient(env);
       if (!adminClient) throw new Error(`could not get the admin client for ${env}`);
-      totalDeleted += await sweepDisabledCustomRealmUsers(pgClient, env, adminClient, disableRetentionDays, tableName);
+      const envFailures = [];
+      totalDeleted += await sweepDisabledCustomRealmUsers(
+        pgClient,
+        env,
+        adminClient,
+        disableRetentionDays,
+        tableName,
+        envFailures
+      );
+      errors.push(...envFailures);
     } catch (err) {
       handleError(err);
       errors.push(`[${env}] ${err?.message || err}`);

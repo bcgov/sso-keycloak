@@ -111,6 +111,37 @@ describe('remove-inactive-idir-mfa-users script', () => {
     expect(lastCall[3]).toBe(40000);
   });
 
+  it('aborts the entire run without processing any environment when the cleanup config cannot be fetched', async () => {
+    fetchCleanupConfigMock.mockRejectedValueOnce(new Error('registry unavailable'));
+
+    await importScript();
+
+    expect(removeStaleUsersByEnvMock).not.toHaveBeenCalled();
+    expect(sweepStaleCustomRealmUsersMock).not.toHaveBeenCalled();
+    expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
+    const [, message, hasError] = sendRcNotificationMock.mock.calls[0];
+    expect(message).toContain('Failed to remove inactive IDIR MFA users');
+    expect(message).toContain('registry unavailable');
+    expect(hasError).toBe(true);
+  });
+
+  it('skips deletion only for the environment whose cascade database connection is unavailable', async () => {
+    getKcEnvPgClientMock.mockImplementation((env) => ({
+      connect: env === 'test' ? vi.fn(() => Promise.reject(new Error('db down'))) : vi.fn(),
+      query: vi.fn(),
+      end: vi.fn()
+    }));
+
+    await importScript();
+
+    expect(removeStaleUsersByEnvMock).toHaveBeenCalledTimes(6);
+    expect(
+      removeStaleUsersByEnvMock.mock.calls.some(([env, , runnerName]) => env === 'test' && runnerName === 'test')
+    ).toBe(false);
+
+    getKcEnvPgClientMock.mockImplementation(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn() }));
+  });
+
   it('sends one summary notification per realm covering every user disabled during the run', async () => {
     fetchCleanupConfigMock.mockResolvedValue([
       { name: 'realm-1', notifyOnDeletion: true, notifications: ['owner1@example.com'] },

@@ -4,7 +4,8 @@ import {
   MAX_DELETED_USERS_PER_RUNNER,
   removeStaleUsersByEnv,
   deleteUserAndRecordData,
-  removeRealmUserFromKc
+  removeRealmUserFromKc,
+  processUserBatch
 } from '../utils/inactive-user-helpers.js';
 import {
   findCustomRealmLinkedUsers,
@@ -363,6 +364,62 @@ describe('deleteUserAndRecordData custom realm cascade', () => {
     );
 
     expect(adminClient.users.del).not.toHaveBeenCalled();
+  });
+
+  it('returns false (not true) when the cascade lookup fails, so the caller does not miscount it as deleted', async () => {
+    findCustomRealmLinkedUsers.mockRejectedValueOnce(new Error('db unavailable'));
+
+    const result = await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(result).toBe(false);
+  });
+
+  it('returns true once the parent account is actually deleted', async () => {
+    const result = await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(result).toBe(true);
+  });
+});
+
+describe('processUserBatch false deletion count fix', () => {
+  it('does not count or log a user as deleted when the underlying deletion fails (e.g. a cascade or Keycloak failure)', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // adminClient.users.del is missing, so removeRealmUserFromKc (called internally by the real
+    // deleteUserAndRecordData) fails and the batch must not count this as a deletion.
+    const count = await processUserBatch(
+      [makeMockUser()],
+      { users: {} },
+      'dev',
+      { query: vi.fn() },
+      'INSERT SQL',
+      'runner',
+      {
+        realm: 'idir',
+        shouldSkip: vi.fn(async () => false),
+        shouldDelete: vi.fn(async () => true),
+        customRealmCleanup: undefined
+      }
+    );
+    logSpy.mockRestore();
+    expect(count).toBe(0);
   });
 });
 

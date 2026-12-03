@@ -65,10 +65,9 @@ describe('fetchCleanupConfig', () => {
     );
   });
 
-  it('returns an empty array when the request fails', async () => {
+  it('throws when the request fails, so callers can block deletion rather than silently treating it as no opted-in realms', async () => {
     axios.get.mockRejectedValueOnce(new Error('boom'));
-    const realms = await fetchCleanupConfig();
-    expect(realms).toEqual([]);
+    await expect(fetchCleanupConfig()).rejects.toThrow('boom');
   });
 });
 
@@ -253,6 +252,32 @@ describe('sweepDisabledCustomRealmUsers', () => {
     const updateCall = pgClient.query.mock.calls.find(([arg]) => arg.text.startsWith('UPDATE'));
     expect(updateCall[0].values).toEqual([1]);
   });
+
+  it('records a row deletion failure into the provided failures accumulator, instead of only logging it', async () => {
+    const userData = { id: 'user-1', username: 'someuser' };
+    const pgClient = {
+      query: vi.fn((arg) => {
+        if (typeof arg === 'object' && arg.text.startsWith('SELECT')) {
+          return Promise.resolve({ rows: [{ id: 1, realm: 'realm-1', user_data: userData }] });
+        }
+        return Promise.resolve();
+      })
+    };
+    const adminClient = { users: { del: vi.fn(() => Promise.reject(new Error('boom'))) }, refreshAsNeeded: vi.fn() };
+    const failures = [];
+
+    const deletedCount = await sweepDisabledCustomRealmUsers(
+      pgClient,
+      'dev',
+      adminClient,
+      30,
+      'kc_deleted_idir_users',
+      failures
+    );
+
+    expect(deletedCount).toBe(0);
+    expect(failures).toEqual(['[dev] could not delete tracked disabled user someuser from realm realm-1']);
+  });
 });
 
 describe('sweepStaleCustomRealmUsers', () => {
@@ -282,6 +307,34 @@ describe('sweepStaleCustomRealmUsers', () => {
     expect(pgClients.dev.end).toHaveBeenCalled();
     expect(pgClients.test.end).toHaveBeenCalled();
     expect(pgClients.prod.end).toHaveBeenCalled();
+  });
+
+  it('surfaces per-row Keycloak deletion failures in the returned errors, not just whole-environment errors', async () => {
+    const userData = { id: 'user-1', username: 'someuser' };
+    const pgClient = {
+      connect: vi.fn(),
+      end: vi.fn(),
+      query: vi.fn((arg) => {
+        if (typeof arg === 'object' && arg.text.startsWith('SELECT')) {
+          return Promise.resolve({ rows: [{ id: 1, realm: 'realm-1', user_data: userData }] });
+        }
+        return Promise.resolve();
+      })
+    };
+    getPgClientMock.mockReturnValue(pgClient);
+    getAdminClientMock.mockResolvedValue({
+      users: { del: vi.fn(() => Promise.reject(new Error('boom'))) },
+      refreshAsNeeded: vi.fn()
+    });
+
+    const { deletedCount, errors } = await sweepStaleCustomRealmUsers('kc_deleted_idir_users', 30);
+
+    expect(deletedCount).toBe(0);
+    expect(errors).toEqual([
+      '[dev] could not delete tracked disabled user someuser from realm realm-1',
+      '[test] could not delete tracked disabled user someuser from realm realm-1',
+      '[prod] could not delete tracked disabled user someuser from realm realm-1'
+    ]);
   });
 
   it('continues to the next environment, still closes the client, and reports the error when one environment errors', async () => {
