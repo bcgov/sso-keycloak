@@ -8,7 +8,7 @@ const trackingPgClient = { connect: vi.fn(), end: vi.fn(), query: vi.fn(() => Pr
 const kcPgClient = { connect: vi.fn(), end: vi.fn(), query: vi.fn(() => Promise.resolve({ rows: [] })) };
 const getPgClientMock = vi.fn(() => trackingPgClient);
 const getKcEnvPgClientMock = vi.fn(() => kcPgClient);
-const getAdminClientMock = vi.fn(async () => ({ users: {} }));
+const getAdminClientMock = vi.fn(async () => ({ users: {}, refreshAsNeeded: vi.fn() }));
 
 vi.mock('../helpers.js', () => ({
   getPgClient: getPgClientMock,
@@ -58,10 +58,11 @@ async function importScript() {
 describe('backfill-deleted-custom-realm-users script', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.exitCode = undefined;
     fetchCleanupConfigMock.mockResolvedValue([]);
     findAllCustomRealmLinkedUsersMock.mockResolvedValue([]);
     getScannedRealmsMock.mockResolvedValue(new Set());
-    getAdminClientMock.mockResolvedValue({ users: {} });
+    getAdminClientMock.mockResolvedValue({ users: {}, refreshAsNeeded: vi.fn() });
   });
 
   it('skips realms already marked as scanned for an environment', async () => {
@@ -117,17 +118,44 @@ describe('backfill-deleted-custom-realm-users script', () => {
     expect(handleErrorMock).toHaveBeenCalled();
   });
 
-  it('continues past a per-user upstream check error without failing the whole realm', async () => {
+  it('does not mark a realm scanned when a per-user upstream check errors, so it can be retried', async () => {
     fetchCleanupConfigMock.mockResolvedValue([{ name: 'realm-1' }]);
     findAllCustomRealmLinkedUsersMock.mockResolvedValue([
-      { userId: 'user-1', realmName: 'realm-1', parentRealm: 'idir', guid: 'guid-1' }
+      { userId: 'user-1', realmName: 'realm-1', parentRealm: 'idir', guid: 'guid-1' },
+      { userId: 'user-2', realmName: 'realm-1', parentRealm: 'idir', guid: 'guid-2' }
     ]);
-    checkUserExistsAtIDIMMock.mockResolvedValue('error');
+    checkUserExistsAtIDIMMock.mockImplementation(({ matchKey }) =>
+      Promise.resolve(matchKey === 'guid-1' ? 'error' : 'notexists')
+    );
 
     await importScript();
 
-    expect(disableCustomRealmUserMock).not.toHaveBeenCalled();
-    expect(markRealmScannedMock).toHaveBeenCalledWith(trackingPgClient, 'dev', 'realm-1');
+    // the second (non-errored) user in the same realm is still processed, for every environment
+    expect(disableCustomRealmUserMock).toHaveBeenCalledWith(
+      expect.any(Object),
+      'realm-1',
+      'user-2',
+      'dev',
+      trackingPgClient,
+      'kc_deleted_idir_users'
+    );
+    expect(markRealmScannedMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the admin token before checking each linked user', async () => {
+    const refreshAsNeeded = vi.fn();
+    getAdminClientMock.mockResolvedValue({ users: {}, refreshAsNeeded });
+    fetchCleanupConfigMock.mockResolvedValue([{ name: 'realm-1' }]);
+    findAllCustomRealmLinkedUsersMock.mockResolvedValue([
+      { userId: 'user-1', realmName: 'realm-1', parentRealm: 'idir', guid: 'guid-1' },
+      { userId: 'user-2', realmName: 'realm-1', parentRealm: 'idir', guid: 'guid-2' }
+    ]);
+    checkUserExistsAtIDIMMock.mockResolvedValue('exists');
+
+    await importScript();
+
+    // 2 linked users, scanned once per environment (dev/test/prod)
+    expect(refreshAsNeeded).toHaveBeenCalledTimes(6);
   });
 
   it('sends a single RC summary notification', async () => {
@@ -138,5 +166,14 @@ describe('backfill-deleted-custom-realm-users script', () => {
     expect(jobName).toBe('backfill-deleted-custom-realm-users');
     expect(message).toContain('Successfully completed custom realm backfill');
     expect(hasError).toBeFalsy();
+  });
+
+  it('sets a non-zero exit code when a realm fails to scan', async () => {
+    fetchCleanupConfigMock.mockResolvedValue([{ name: 'realm-1' }]);
+    findAllCustomRealmLinkedUsersMock.mockRejectedValue(new Error('boom'));
+
+    await importScript();
+
+    expect(process.exitCode).toBe(1);
   });
 });

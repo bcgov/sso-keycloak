@@ -56,6 +56,9 @@ async function scanRealm(kcPgClient, trackingPgClient, adminClient, env, realmNa
 
   for (const { userId, parentRealm, guid } of matches) {
     try {
+      // Check (and refresh if needed) the admin token on every user, since a long scan can easily
+      // outlast the token's lifetime otherwise.
+      await adminClient.refreshAsNeeded();
       const existsUpstream = await checkExistsUpstream(parentRealm, guid, env);
       if (existsUpstream === 'error') {
         errors++;
@@ -125,8 +128,12 @@ async function backfillEnv(env, realmConfigs) {
         summary.usersDisabled += disabled;
         summary.errors += errors;
 
-        await markRealmScanned(trackingPgClient, env, realmName);
-        summary.scannedRealms++;
+        // Only checkpoint the realm as fully scanned if every linked user in it was processed
+        // without error; otherwise a retry would permanently skip the users that failed.
+        if (errors === 0) {
+          await markRealmScanned(trackingPgClient, env, realmName);
+          summary.scannedRealms++;
+        }
         log(`[${env}] finished scanning realm ${realmName}: ${scanned} linked user(s), ${disabled} disabled`);
       } catch (err) {
         summary.errors++;
@@ -169,6 +176,10 @@ async function main() {
       results.map((r) => JSON.stringify(r)).join('\n\n'),
     hasError
   );
+
+  // Surface failures as a failed Job run (non-zero exit) instead of a silent success, so errors
+  // are visible via the Job status and not just the RC notification.
+  if (hasError) process.exitCode = 1;
 }
 
 await main();
