@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { getAdminClient, log, handleError } from '../helpers.js';
+import { getAdminClient, log, handleError, sanitizeError } from '../helpers.js';
 import { findCustomRealmLinkedUsers, disableCustomRealmUser } from './custom-realm-helpers.js';
 import _ from 'lodash';
 
@@ -345,7 +345,7 @@ export async function removeRealmUserFromKc(adminClient, realm, id) {
     return true;
   } catch (err) {
     if (err?.response?.status === 404) return true;
-    console.error(err);
+    console.error(sanitizeError(err));
     return false;
   }
 }
@@ -372,7 +372,7 @@ export async function getUserRolesMappings(adminClient, userId) {
     }
     return { realmRoles, clientRoles };
   } catch (err) {
-    console.error(err);
+    console.error(sanitizeError(err));
     throw new Error(`cannot fetch roles of user ${userId}`, { cause: err });
   }
 }

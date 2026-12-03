@@ -76,7 +76,7 @@ export async function getAdminClient(env) {
     await auth();
     return kcAdminClient;
   } catch (err) {
-    console.error(err);
+    console.error(sanitizeError(err));
     return null;
   }
 }
@@ -134,8 +134,24 @@ export async function sendRcNotification(cronName, message, err) {
     const statusCode = err ? 'ERROR' : '';
     await axios.post(process.env.RC_WEBHOOK, { projectName: cronName, message, statusCode }, { headers });
   } catch (err) {
-    console.error(err);
+    // Avoid logging the raw error here: RC_WEBHOOK URLs embed a secret token in the path.
+    console.error(sanitizeError(err));
   }
+}
+
+/**
+ * Reduces an error to safe-to-log fields before it ever reaches the logs. For Axios errors this
+ * deliberately drops `error.config`/`error.request` (and the raw error itself, which Axios
+ * attaches those to as enumerable properties): they contain the actual outgoing request, which
+ * can include `Authorization` headers (bearer tokens) or Basic-auth credentials in plaintext.
+ * @param {*} error - Error to sanitize
+ * @returns {{message: string, status?: number, data?: *}|*} - Safe-to-log summary, or the original value if it isn't an Axios error
+ */
+export function sanitizeError(error) {
+  if (error?.isAxiosError) {
+    return { message: error.message, status: error.response?.status, data: error.response?.data };
+  }
+  return error;
 }
 
 /**
@@ -143,12 +159,7 @@ export async function sendRcNotification(cronName, message, err) {
  * @param {*} error
  */
 export function handleError(error) {
-  console.error(error);
-  if (error.isAxiosError) {
-    console.error(error.response?.data || error);
-  } else {
-    console.error(error);
-  }
+  console.error(sanitizeError(error));
 }
 
 /**

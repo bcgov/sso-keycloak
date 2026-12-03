@@ -1,6 +1,7 @@
 import { decode } from 'jsonwebtoken';
 import { ConfidentialClientApplication } from '@azure/msal-node';
 import axios from 'axios';
+import { sanitizeError } from '../helpers.js';
 
 const MS_GRAPH_URL = 'https://graph.microsoft.com';
 export const MS_GRAPH_IDIR_GUID_ATTRIBUTE = 'onPremisesExtensionAttributes/extensionAttribute12';
@@ -64,7 +65,7 @@ async function getAzureAccessToken(env) {
     msTokenCache[env].decoded = decode(response.accessToken);
     return response.accessToken;
   } catch (error) {
-    console.error(error);
+    console.error(sanitizeError(error));
     throw new Error('Error acquiring access token', { cause: error });
   }
 }
@@ -96,7 +97,7 @@ export async function checkUserExistsAtEntra({ property = MS_GRAPH_IDIR_GUID_ATT
     console.error(`unexpected response from ms graph:  ${JSON.stringify(result)}`);
     return 'error';
   } catch (error) {
-    console.error(error?.response?.data || error);
+    console.error(sanitizeError(error));
     throw new Error(error?.message || String(error), { cause: error });
   }
 }
