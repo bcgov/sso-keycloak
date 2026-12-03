@@ -84,6 +84,90 @@ export async function findCustomRealmLinkedUsers(kcPgClient, guid, parentRealm, 
 }
 
 /**
+ * One-off backfill variant of {@link findCustomRealmLinkedUsers}: instead of looking up the
+ * custom realm users linked to a single, already-known-deleted upstream guid, this scans every
+ * federated identity link in the given (opted-in) custom realms that points at an idir/azureidir
+ * guid, so each one can be individually checked against the upstream directory. Used by
+ * `backfill-deleted-custom-realm-users.js` to find users whose upstream account was deleted
+ * before the live cascade (in `deleteUserAndRecordData`) existed.
+ * @param {import('pg').Client} kcPgClient - Connected PostgreSQL client for the Keycloak environment's own database
+ * @param {string[]} involvedRealms - Names of the custom realms to scan (typically the opted-in realms, or a single realm when scanning incrementally)
+ * @returns {Promise<{userId: string, realmName: string, parentRealm: 'idir'|'azureidir', guid: string}[]>} - Every custom realm user currently linked to an idir/azureidir guid
+ */
+export async function findAllCustomRealmLinkedUsers(kcPgClient, involvedRealms) {
+  if (!involvedRealms?.length) return [];
+
+  const result = await kcPgClient.query({
+    text: `SELECT ue.id AS user_id, r.name AS realm_name, fi.federated_user_id AS federated_user_id
+           FROM federated_identity fi
+           JOIN user_entity ue ON ue.id = fi.user_id
+           JOIN realm r ON r.id = ue.realm_id
+           WHERE r.name = ANY($1::text[])
+             AND (fi.federated_user_id ~* '@idir$' OR fi.federated_user_id ~* '@azureidir$')`,
+    values: [involvedRealms]
+  });
+
+  return result.rows
+    .map((row) => {
+      const guid = extractGuid(row.federated_user_id);
+      const parentRealm = String(row.federated_user_id).split('@')[1]?.toLowerCase();
+      if (!guid || (parentRealm !== 'idir' && parentRealm !== 'azureidir')) return null;
+      return { userId: row.user_id, realmName: row.realm_name, parentRealm, guid };
+    })
+    .filter(Boolean);
+}
+
+const BACKFILL_SCAN_TABLE = 'kc_custom_realm_backfill_scans';
+
+/**
+ * Creates (if missing) the tracking table used by `backfill-deleted-custom-realm-users.js` to
+ * remember which (environment, realm) pairs have already been fully scanned, so a re-run doesn't
+ * redo work for realms that already completed.
+ * @param {import('pg').Client} pgClient - PostgreSQL client instance (job's own tracking database)
+ * @returns {Promise<void>}
+ */
+export async function ensureBackfillScanTable(pgClient) {
+  await pgClient.query(`
+    CREATE TABLE IF NOT EXISTS public.${BACKFILL_SCAN_TABLE} (
+      id serial NOT NULL,
+      environment varchar(50) NOT NULL,
+      realm varchar(100) NOT NULL,
+      scanned_at timestamp with time zone NOT NULL default current_timestamp,
+      UNIQUE (environment, realm)
+    );
+  `);
+}
+
+/**
+ * @param {import('pg').Client} pgClient - PostgreSQL client instance (job's own tracking database)
+ * @param {string} env - Environment name
+ * @returns {Promise<Set<string>>} - Names of realms already fully scanned for this environment
+ */
+export async function getScannedRealms(pgClient, env) {
+  const result = await pgClient.query({
+    text: `SELECT realm FROM ${BACKFILL_SCAN_TABLE} WHERE environment = $1`,
+    values: [env]
+  });
+  return new Set(result.rows.map((row) => row.realm));
+}
+
+/**
+ * Records that a realm has been fully scanned for a given environment, so subsequent runs skip
+ * it. Should only be called once the realm's full scan has completed without a fatal error.
+ * @param {import('pg').Client} pgClient - PostgreSQL client instance (job's own tracking database)
+ * @param {string} env - Environment name
+ * @param {string} realm - Realm name that was fully scanned
+ * @returns {Promise<void>}
+ */
+export async function markRealmScanned(pgClient, env, realm) {
+  await pgClient.query({
+    text: `INSERT INTO ${BACKFILL_SCAN_TABLE} (environment, realm) VALUES ($1, $2)
+           ON CONFLICT (environment, realm) DO UPDATE SET scanned_at = current_timestamp`,
+    values: [env, realm]
+  });
+}
+
+/**
  * Checks whether a custom realm user already has an untracked-for-deletion row pending in the
  * cleanup table, so {@link disableCustomRealmUser} doesn't skip (and thereby lose) an
  * already-disabled account that was never recorded.

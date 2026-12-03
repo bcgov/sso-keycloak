@@ -1,0 +1,314 @@
+# One-off Job for docker/kc-cron-job/backfill-deleted-custom-realm-users.js.
+#
+# This clones the pod spec of the kc-cron-job-rm-inactive-idir-users CronJob (same secrets/env
+# vars, same table-creation pattern in the init container) so it can be applied directly instead
+# of running `oc create job --from=cronjob/...` and hand-editing the result each time.
+#
+# Before applying, fill in:
+#   - metadata.name: append a unique run name (Jobs can't be re-applied with the same name once
+#     they've completed), e.g. kc-cron-job-backfill-custom-realm-users-<release name>
+#   - metadata.namespace: the tools namespace for the target cluster
+#     (e.g. c6af30-tools / e4ca1d-tools / eb75ad-tools)
+#   - spec.template.spec.containers[0].image: tag should match the tag currently deployed for
+#     that cluster's kc-cron-job (see helm/kc-cron-job/values-<namespace>.yaml)
+#
+# Make sure the deployed kc-cron-job image already includes this script (merged and published via
+# .github/workflows/publish-image-kc-cron-job.yml) before applying.
+#
+#   oc apply -f k8s/kc-cron-job/backfill-custom-realm-users-job.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kc-cron-job-backfill-custom-realm-users
+  namespace: <namespace>
+  labels:
+    app.kubernetes.io/name: kc-cron-job
+    app.kubernetes.io/instance: kc-cron-job
+    app.kubernetes.io/managed-by: oc
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kc-cron-job
+        app.kubernetes.io/instance: kc-cron-job
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        - name: initdb
+          image: postgres:14.2-alpine
+          command: ["bash", "-c"]
+          args:
+            - |
+              echo starting;
+              set -euo pipefail;
+              echo "select 'create database $PGDATABASE' where NOT exists (select from pg_database where datname = '$PGDATABASE')\gexec" | psql -d postgres
+              psql -d $PGDATABASE -qtA --set ON_ERROR_STOP=1 <<EOF
+                create table if not exists public.kc_custom_realm_backfill_scans (
+                    id serial NOT NULL,
+                    environment varchar(50) NOT NULL,
+                    realm varchar(100) NOT NULL,
+                    scanned_at timestamp with time zone NOT NULL default current_timestamp,
+                    UNIQUE (environment, realm)
+                );
+              EOF
+          env:
+            - name: PGHOST
+              value: kc-cron-patroni
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: postgres
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-patroni
+                  key: password-superuser
+            - name: PGDATABASE
+              value: rhsso
+      containers:
+        - name: kc-cron-job
+          # image: "ghcr.io/bcgov/kc-cron-job:<image tag>"
+          imagePullPolicy: Always
+          command:
+            - node
+            - backfill-deleted-custom-realm-users.js
+          resources:
+            limits:
+              cpu: 0.5
+              memory: 512M
+            requests:
+              cpu: 0.25
+              memory: 256M
+          env:
+            - name: PGHOST
+              value: kc-cron-patroni
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: postgres
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-patroni
+                  key: password-superuser
+            - name: PGDATABASE
+              value: rhsso
+            - name: DEV_KEYCLOAK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-url
+            - name: DEV_KEYCLOAK_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-username
+            - name: DEV_KEYCLOAK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-password
+            - name: TEST_KEYCLOAK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-url
+            - name: TEST_KEYCLOAK_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-username
+            - name: TEST_KEYCLOAK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-password
+            - name: PROD_KEYCLOAK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-url
+            - name: PROD_KEYCLOAK_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-username
+            - name: PROD_KEYCLOAK_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-password
+
+            - name: DEV_KC_PGHOST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-pghost
+            - name: DEV_KC_PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-pguser
+            - name: DEV_KC_PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: dev-kc-pgpassword
+            - name: TEST_KC_PGHOST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-pghost
+            - name: TEST_KC_PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-pguser
+            - name: TEST_KC_PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: test-kc-pgpassword
+            - name: PROD_KC_PGHOST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-pghost
+            - name: PROD_KC_PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-pguser
+            - name: PROD_KC_PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: prod-kc-pgpassword
+            - name: MS_GRAPH_API_AUTHORITY_DEV
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-authority-dev
+            - name: MS_GRAPH_API_CLIENT_ID_DEV
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-id-dev
+            - name: MS_GRAPH_API_CLIENT_SECRET_DEV
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-secret-dev
+
+            - name: MS_GRAPH_API_AUTHORITY_TEST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-authority-test
+            - name: MS_GRAPH_API_CLIENT_ID_TEST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-id-test
+            - name: MS_GRAPH_API_CLIENT_SECRET_TEST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-secret-test
+
+            - name: MS_GRAPH_API_AUTHORITY_PROD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-authority-prod
+            - name: MS_GRAPH_API_CLIENT_ID_PROD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-id-prod
+            - name: MS_GRAPH_API_CLIENT_SECRET_PROD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ms-graph-api-client-secret-prod
+
+            - name: BCEID_SERVICE_BASIC_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: bceid-service-basic-auth
+            - name: BCEID_REQUESTER_IDIR_GUID
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: bceid-requester-idir-guid
+            - name: BCEID_SERVICE_ID_DEV
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: bceid-service-id-dev
+            - name: BCEID_SERVICE_ID_TEST
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: bceid-service-id-test
+            - name: BCEID_SERVICE_ID_PROD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: bceid-service-id-prod
+
+            - name: CSS_API_URL
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: css-api-url
+            - name: CSS_API_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: css-api-auth-secret
+            - name: REALM_REGISTRY_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: realm-registry-auth-secret
+            - name: REALM_REGISTRY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: realm-registry-url
+            - name: CHES_TOKEN_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ches-token-endpoint
+            - name: CHES_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ches-username
+            - name: CHES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ches-password
+            - name: CHES_API_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: ches-api-endpoint
+            - name: RC_WEBHOOK
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: rc-webhook
+            - name: CUSTOM_REALM_USER_DISABLE_DAYS
+              valueFrom:
+                secretKeyRef:
+                  name: kc-cron-job-secret
+                  key: custom-realm-user-disable-days
+            - name: NAMESPACE
+              value: <namespace>
+      restartPolicy: Never
