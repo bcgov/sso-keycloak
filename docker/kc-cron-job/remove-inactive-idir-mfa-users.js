@@ -1,5 +1,5 @@
 import { parallel, reflectAll } from 'async';
-import { getPgClient, getKcEnvPgClient, sendRcNotification, deleteLegacyData, log } from './helpers.js';
+import { getPgClient, getKcEnvPgClient, sendRcNotification, deleteLegacyData, log, handleError } from './helpers.js';
 import { removeStaleUsersByEnv } from './utils/inactive-user-helpers.js';
 import { checkUserExistsAtEntra } from './utils/ms-graph.js';
 import { fetchCleanupConfig, sweepStaleCustomRealmUsers, notifyRealmOwners } from './utils/custom-realm-helpers.js';
@@ -57,8 +57,50 @@ async function connectKcEnvPgClient(env) {
   }
 }
 
+/**
+ * Wraps a runner so that, when the per-environment cascade database connection is unavailable,
+ * deletion is skipped entirely for that environment this run (rather than proceeding without the
+ * cascade check), since a missing cascade connection would otherwise let linked custom-realm
+ * accounts be permanently missed once the parent account is gone.
+ * @param {string} env - Environment name (e.g. 'dev', 'test', 'prod')
+ * @param {import('pg').Client|undefined} kcPgClient - Connected cascade database client for this environment, if available
+ * @param {string} runnerName - Name of the runner (e.g. 'dev', 'test', 'prod-01')
+ * @param {number} startFrom - Index of the first user to fetch
+ * @param {object} opts - Options forwarded to {@link removeStaleUsersByEnv}
+ * @returns {(cb: function) => void} - An async-compatible task function
+ */
+function makeRunner(env, kcPgClient, runnerName, startFrom, opts) {
+  return function (cb) {
+    if (!kcPgClient) {
+      const msg = `[${runnerName}] skipping deletion this run: custom realm cascade database unavailable for ${env}`;
+      log(msg);
+      cb(msg, { runnerName });
+      return;
+    }
+    removeStaleUsersByEnv(env, getPgClient(), runnerName, startFrom, cb, opts);
+  };
+}
+
 async function main() {
-  const realmConfigs = await fetchCleanupConfig();
+  let realmConfigs;
+  try {
+    realmConfigs = await fetchCleanupConfig();
+  } catch (err) {
+    log(
+      `could not fetch the custom realm cleanup configuration from the realm registry, aborting this run so parent accounts are not deleted without the cascade check: ${err?.message}`
+    );
+    handleError(err);
+    await sendRcNotification(
+      'cron-remove-inactive-idir-mfa-users',
+      `**[${
+        process.env.NAMESPACE
+      }] Failed to remove inactive IDIR MFA users** \n\nCould not fetch the custom realm cleanup configuration from the realm registry: ${
+        err?.message || err
+      }`,
+      true
+    );
+    return;
+  }
   // Shared across all env runners so every disabled custom-realm user (across dev/test/prod) is
   // collected into a single per-realm summary notification, rather than one notification per user.
   const disabledUsersByRealm = new Map();
@@ -86,27 +128,13 @@ async function main() {
   const results = await new Promise((resolve) => {
     parallel(
       reflectAll([
-        function (cb) {
-          removeStaleUsersByEnv('dev', getPgClient(), 'dev', 0, cb, devOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('test', getPgClient(), 'test', 0, cb, testOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('prod', getPgClient(), 'prod-01', 0, cb, prodOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('prod', getPgClient(), 'prod-02', 10000, cb, prodOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('prod', getPgClient(), 'prod-03', 20000, cb, prodOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('prod', getPgClient(), 'prod-04', 30000, cb, prodOpts);
-        },
-        function (cb) {
-          removeStaleUsersByEnv('prod', getPgClient(), 'prod-05', 40000, cb, prodOpts);
-        }
+        makeRunner('dev', devKcPgClient, 'dev', 0, devOpts),
+        makeRunner('test', testKcPgClient, 'test', 0, testOpts),
+        makeRunner('prod', prodKcPgClient, 'prod-01', 0, prodOpts),
+        makeRunner('prod', prodKcPgClient, 'prod-02', 10000, prodOpts),
+        makeRunner('prod', prodKcPgClient, 'prod-03', 20000, prodOpts),
+        makeRunner('prod', prodKcPgClient, 'prod-04', 30000, prodOpts),
+        makeRunner('prod', prodKcPgClient, 'prod-05', 40000, prodOpts)
       ]),
       (_, batchResults) => resolve(batchResults)
     );
@@ -121,16 +149,20 @@ async function main() {
 
   // Stage 2 (deleting custom realm users that have been disabled long enough) runs at the end of
   // this job, after the main batch deletion work above, rather than as a separate cron job.
-  const sweptCount = await sweepStaleCustomRealmUsers('kc_deleted_idir_mfa_users', CUSTOM_REALM_USER_DISABLE_DAYS);
+  const { deletedCount: sweptCount, errors: sweepErrors } = await sweepStaleCustomRealmUsers(
+    'kc_deleted_idir_mfa_users',
+    CUSTOM_REALM_USER_DISABLE_DAYS
+  );
 
-  const hasError = results.find((r) => r.error);
+  const hasError = Boolean(results.find((r) => r.error)) || sweepErrors.length > 0;
   const textContent = hasError ? 'Failed to remove' : 'Successfully removed';
 
   await sendRcNotification(
     'cron-remove-inactive-idir-mfa-users',
     `**[${process.env.NAMESPACE}] ${textContent} inactive IDIR MFA users** \n\n` +
       results.map((r) => JSON.stringify(r)).join('\n\n') +
-      `\n\nSwept ${sweptCount} previously disabled custom realm user(s) for deletion.`,
+      `\n\nSwept ${sweptCount} previously disabled custom realm user(s) for deletion.` +
+      (sweepErrors.length ? `\n\nCustom realm sweep errors:\n${sweepErrors.join('\n')}` : ''),
     hasError
   );
 

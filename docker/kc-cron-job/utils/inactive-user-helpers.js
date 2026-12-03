@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { getAdminClient, log, handleError } from '../helpers.js';
+import { getAdminClient, log, handleError, sanitizeError } from '../helpers.js';
 import { findCustomRealmLinkedUsers, disableCustomRealmUser } from './custom-realm-helpers.js';
 import _ from 'lodash';
 
@@ -84,6 +84,8 @@ export async function removeUserFromRealmRegistryApp(userId) {
  * @param {import('./custom-realm-helpers.js').CleanupRealmConfig[]} customRealmCleanup.realmConfigs - Opted-in custom realm configs (name + notification preferences) to search for a matching federated identity link
  * @param {string} customRealmCleanup.tableName - Tracking table to write disablement records to (same table the base job uses)
  * @param {Map<string, UserRepresentation[]>} [customRealmCleanup.disabledUsersByRealm] - Shared accumulator that disabled users are appended to, keyed by realm name, so the caller can send a single per-realm summary notification once the whole run completes (instead of one notification per user)
+ * @returns {Promise<boolean>} - Returns true if the parent account was actually deleted this run, false if the
+ *   deletion was skipped or failed (e.g. a cascade failure, so the caller must not count or log it as deleted)
  */
 export async function deleteUserAndRecordData(
   realm,
@@ -97,10 +99,54 @@ export async function deleteUserAndRecordData(
 ) {
   const idirUserGuid = String(user?.attributes?.idir_user_guid || '').toLowerCase();
 
+  // Cascade work (disabling linked custom-realm accounts) runs before the parent account is
+  // irreversibly deleted.
+  if (customRealmCleanup?.realmConfigs?.length && idirUserGuid) {
+    const involvedRealms = customRealmCleanup.realmConfigs.map((realmConfig) => realmConfig.name);
+    let matches;
+    try {
+      matches = await findCustomRealmLinkedUsers(customRealmCleanup.kcPgClient, idirUserGuid, realm, involvedRealms);
+    } catch (err) {
+      log(`[${runnerName}] could not look up custom realm cascade for ${idirUserGuid}@${realm}, will retry next run`);
+      handleError(err);
+      return false;
+    }
+
+    for (const { userId, realmName } of matches) {
+      let disabledUser;
+      try {
+        disabledUser = await disableCustomRealmUser(
+          adminClient,
+          realmName,
+          userId,
+          env,
+          pgClient,
+          customRealmCleanup.tableName
+        );
+      } catch (err) {
+        log(
+          `[${runnerName}] could not disable cascade user ${userId} in custom realm ${realmName}, will retry next run`
+        );
+        handleError(err);
+        return false;
+      }
+      if (disabledUser) {
+        log(
+          `[${runnerName}] disabled user ${userId} in custom realm ${realmName} (linked to ${idirUserGuid}@${realm})`
+        );
+        if (customRealmCleanup.disabledUsersByRealm) {
+          const disabledUsers = customRealmCleanup.disabledUsersByRealm.get(realmName) || [];
+          disabledUsers.push(disabledUser);
+          customRealmCleanup.disabledUsersByRealm.set(realmName, disabledUsers);
+        }
+      }
+    }
+  }
+
   const deletedFromRealm = await removeRealmUserFromKc(adminClient, realm, user.id);
   if (!deletedFromRealm) {
     log(`[${runnerName}] ${user.username || user.id} could not be deleted from ${realm} realm`);
-    return;
+    return false;
   }
 
   const values = [
@@ -156,36 +202,8 @@ export async function deleteUserAndRecordData(
       log(`[${runnerName}] ${inactiveStdUser.username} has been deleted from ${env} environment`);
     } else log(`[${runnerName}] ${inactiveStdUser.username} could not be deleted from standard realm`);
   }
-  if (customRealmCleanup?.realmConfigs?.length && idirUserGuid) {
-    const involvedRealms = customRealmCleanup.realmConfigs.map((realmConfig) => realmConfig.name);
-    const matches = await findCustomRealmLinkedUsers(
-      customRealmCleanup.kcPgClient,
-      idirUserGuid,
-      realm,
-      involvedRealms
-    );
 
-    for (const { userId, realmName } of matches) {
-      const disabledUser = await disableCustomRealmUser(
-        adminClient,
-        realmName,
-        userId,
-        env,
-        pgClient,
-        customRealmCleanup.tableName
-      );
-      if (disabledUser) {
-        log(
-          `[${runnerName}] disabled user ${userId} in custom realm ${realmName} (linked to ${idirUserGuid}@${realm})`
-        );
-        if (customRealmCleanup.disabledUsersByRealm) {
-          const disabledUsers = customRealmCleanup.disabledUsersByRealm.get(realmName) || [];
-          disabledUsers.push(disabledUser);
-          customRealmCleanup.disabledUsersByRealm.set(realmName, disabledUsers);
-        }
-      }
-    }
-  }
+  return true;
 }
 
 /**
@@ -216,7 +234,20 @@ export async function processUserBatch(
     if (await shouldSkip(user)) continue;
 
     if (await shouldDelete(user, adminClient, env)) {
-      await deleteUserAndRecordData(realm, user, adminClient, env, pgClient, insertSql, runnerName, customRealmCleanup);
+      const deleted = await deleteUserAndRecordData(
+        realm,
+        user,
+        adminClient,
+        env,
+        pgClient,
+        insertSql,
+        runnerName,
+        customRealmCleanup
+      );
+      if (!deleted) {
+        log(`[${runnerName}] ${user.username} was not deleted this run, will retry next run`);
+        continue;
+      }
       log(`[${runnerName}] ${user.username} has been deleted`);
       count++;
       if (count >= MAX_DELETED_USERS_PER_RUNNER) break;
@@ -304,14 +335,17 @@ export async function removeStaleUsersByEnv(
  * @param {string} realm - Keycloak realm to query (e.g. 'azureidir', 'idir')
  * @param {string} id - Keycloak user ID
  * @param {KeycloakAdminClient} adminClient - Keycloak admin client instance
- * @returns {Promise<boolean>} - Returns true if the user was successfully deleted, false otherwise
+ * @returns {Promise<boolean>} - Returns true if the user was successfully deleted (or was already
+ *   gone, e.g. removed by its owner during the grace period, so cleanup is still considered
+ *   complete), false otherwise
  */
 export async function removeRealmUserFromKc(adminClient, realm, id) {
   try {
     await adminClient.users.del({ realm, id });
     return true;
   } catch (err) {
-    console.error(err);
+    if (err?.response?.status === 404) return true;
+    console.error(sanitizeError(err));
     return false;
   }
 }
@@ -338,7 +372,7 @@ export async function getUserRolesMappings(adminClient, userId) {
     }
     return { realmRoles, clientRoles };
   } catch (err) {
-    console.error(err);
+    console.error(sanitizeError(err));
     throw new Error(`cannot fetch roles of user ${userId}`, { cause: err });
   }
 }

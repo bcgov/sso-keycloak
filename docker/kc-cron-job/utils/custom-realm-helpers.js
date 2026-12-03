@@ -25,17 +25,16 @@ const GUID_REGEX = /^[0-9a-f]{32}$/i;
  * the realm names returned are the "involved custom realms" that get searched for cascading
  * federated identity links whenever a base idir/azureidir user is found to no longer exist
  * upstream.
+ * Deliberately does not swallow errors: an empty array must only ever mean "no realms opted in",
+ * never "the registry was unreachable". Callers must treat a thrown error as reason to block
+ * parent-account deletion for this run, since silently proceeding with no realm configs would
+ * permanently skip the cascade for any user deleted while the registry was down.
  * @returns {Promise<CleanupRealmConfig[]>} - Returns the list of opted-in realms
  */
 export async function fetchCleanupConfig() {
-  try {
-    const headers = { Authorization: process.env.REALM_REGISTRY_AUTH_SECRET };
-    const res = await axios.get(`${process.env.REALM_REGISTRY_URL}/api/users/cleanup`, { headers });
-    return res.data?.realms || [];
-  } catch (err) {
-    handleError(err);
-    return [];
-  }
+  const headers = { Authorization: process.env.REALM_REGISTRY_AUTH_SECRET };
+  const res = await axios.get(`${process.env.REALM_REGISTRY_URL}/api/users/cleanup`, { headers });
+  return res.data?.realms || [];
 }
 
 /**
@@ -169,6 +168,28 @@ export async function markRealmScanned(pgClient, env, realm) {
 }
 
 /**
+ * Checks whether a custom realm user already has an untracked-for-deletion row pending in the
+ * cleanup table, so {@link disableCustomRealmUser} doesn't skip (and thereby lose) an
+ * already-disabled account that was never recorded.
+ * @param {import('pg').Client} pgClient - PostgreSQL client instance (job's own tracking database)
+ * @param {string} tableName - Tracking table to check (`kc_deleted_idir_users` or `kc_deleted_idir_mfa_users`)
+ * @param {string} realm - Custom realm the user belongs to
+ * @param {string} env - Environment name
+ * @param {string} userId - Keycloak user id within the custom realm
+ * @returns {Promise<boolean>} - Returns true if a pending (not yet deleted) tracking row already exists
+ */
+async function isUserTrackedForCleanup(pgClient, tableName, realm, env, userId) {
+  const result = await pgClient.query({
+    text: `SELECT 1 FROM ${tableName}
+           WHERE realm = $1 AND environment = $2 AND deleted = false
+             AND (user_data::jsonb->>'id') = $3
+           LIMIT 1`,
+    values: [realm, env, userId]
+  });
+  return result.rows.length > 0;
+}
+
+/**
  * @param {KeycloakAdminClient} adminClient - Keycloak admin client instance for the Keycloak environment
  * @param {string} realm - Custom realm the user belongs to
  * @param {string} userId - Keycloak user id within the custom realm
@@ -184,16 +205,24 @@ export async function disableCustomRealmUser(adminClient, realm, userId, env, pg
   } catch (err) {
     console.error(`could not fetch user ${userId} in realm ${realm}`);
     handleError(err);
-    return null;
+    throw err;
   }
-  if (!user || user.enabled === false) return null;
+  if (!user) return null;
 
-  try {
-    await adminClient.users.update({ realm, id: userId }, { enabled: false });
-  } catch (err) {
-    console.error(`could not disable user ${userId} in realm ${realm}`);
-    handleError(err);
-    return null;
+  if (user.enabled === false) {
+    // Already disabled upstream (e.g. a prior run disabled it but failed before recording it, or
+    // it was disabled by another process). Only skip it if it's already tracked for cleanup;
+    // otherwise record it now so it still enters the deletion pipeline.
+    const alreadyTracked = await isUserTrackedForCleanup(pgClient, tableName, realm, env, userId);
+    if (alreadyTracked) return null;
+  } else {
+    try {
+      await adminClient.users.update({ realm, id: userId }, { enabled: false });
+    } catch (err) {
+      console.error(`could not disable user ${userId} in realm ${realm}`);
+      handleError(err);
+      throw err;
+    }
   }
 
   const insertSql = `INSERT INTO ${tableName}
@@ -222,9 +251,18 @@ export async function disableCustomRealmUser(adminClient, realm, userId, env, pg
  * @param {KeycloakAdminClient} adminClient - Keycloak admin client instance for this environment
  * @param {number} disableRetentionDays - Number of days a user must stay disabled before deletion
  * @param {string} tableName - Tracking table to sweep (`kc_deleted_idir_users` or `kc_deleted_idir_mfa_users`)
+ * @param {string[]} [failures] - Optional accumulator that per-row deletion failure messages are pushed to, so the
+ *   caller can surface them (e.g. in job status notifications) instead of them only being logged
  * @returns {Promise<number>} - Number of users deleted
  */
-export async function sweepDisabledCustomRealmUsers(pgClient, env, adminClient, disableRetentionDays, tableName) {
+export async function sweepDisabledCustomRealmUsers(
+  pgClient,
+  env,
+  adminClient,
+  disableRetentionDays,
+  tableName,
+  failures = []
+) {
   const selectResult = await pgClient.query({
     text: `SELECT id, realm, user_data FROM ${tableName}
            WHERE environment = $1 AND deleted = false
@@ -234,10 +272,15 @@ export async function sweepDisabledCustomRealmUsers(pgClient, env, adminClient, 
 
   let deletedCount = 0;
   for (const row of selectResult.rows) {
+    // Check (and refresh if needed) the admin token on every row, since a long sweep can easily
+    // outlast the token's lifetime otherwise.
+    await adminClient.refreshAsNeeded();
     const userData = typeof row.user_data === 'string' ? JSON.parse(row.user_data) : row.user_data;
     const deleted = await removeRealmUserFromKc(adminClient, row.realm, userData.id);
     if (!deleted) {
-      log(`[${env}] could not delete tracked disabled user ${userData.username} from realm ${row.realm}`);
+      const msg = `[${env}] could not delete tracked disabled user ${userData.username} from realm ${row.realm}`;
+      log(msg);
+      failures.push(msg);
       continue;
     }
 
@@ -296,22 +339,33 @@ export async function notifyRealmOwners(realm, disabledUsers) {
  * Search for disabled users ready for deletion
  * @param {string} tableName - Tracking table to sweep (`kc_deleted_idir_users` or `kc_deleted_idir_mfa_users`)
  * @param {number} disableRetentionDays - Number of days a user must stay disabled before deletion
- * @returns {Promise<number>} - Total number of users deleted across all environments
+ * @returns {Promise<{deletedCount: number, errors: string[]}>} - Total number of users deleted across all environments, and any per-environment error messages
  */
 export async function sweepStaleCustomRealmUsers(tableName, disableRetentionDays) {
   let totalDeleted = 0;
+  const errors = [];
   for (const env of ['dev', 'test', 'prod']) {
     const pgClient = getPgClient();
     try {
       await pgClient.connect();
       const adminClient = await getAdminClient(env);
       if (!adminClient) throw new Error(`could not get the admin client for ${env}`);
-      totalDeleted += await sweepDisabledCustomRealmUsers(pgClient, env, adminClient, disableRetentionDays, tableName);
+      const envFailures = [];
+      totalDeleted += await sweepDisabledCustomRealmUsers(
+        pgClient,
+        env,
+        adminClient,
+        disableRetentionDays,
+        tableName,
+        envFailures
+      );
+      errors.push(...envFailures);
     } catch (err) {
       handleError(err);
+      errors.push(`[${env}] ${err?.message || err}`);
     } finally {
       await pgClient.end();
     }
   }
-  return totalDeleted;
+  return { deletedCount: totalDeleted, errors };
 }

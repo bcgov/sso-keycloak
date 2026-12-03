@@ -1,5 +1,6 @@
 import url from 'url';
 import axios from 'axios';
+import { sanitizeError } from '../helpers.js';
 
 const fetchChesToken = async (username, password) => {
   const params = new url.URLSearchParams({ grant_type: 'client_credentials' });
@@ -17,7 +18,7 @@ const fetchChesToken = async (username, password) => {
     const { access_token: accessToken } = payload.data;
     return [accessToken, null];
   } catch (err) {
-    console.error({ err }, 'fetchChesToken failed');
+    console.error(sanitizeError(err), 'fetchChesToken failed');
     return [null, err];
   }
 };
