@@ -21,7 +21,7 @@ vi.mock('async', () => ({
 
 const getKcEnvPgClientMock = vi.fn(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn() }));
 const fetchCleanupConfigMock = vi.fn(async () => []);
-const sweepStaleCustomRealmUsersMock = vi.fn(async () => 0);
+const sweepStaleCustomRealmUsersMock = vi.fn(async () => ({ deletedCount: 0, errors: [] }));
 const notifyRealmOwnersMock = vi.fn();
 
 vi.mock('../helpers.js', () => ({
@@ -85,7 +85,7 @@ describe('remove-inactive-idir-mfa-users script', () => {
     vi.clearAllMocks();
     parallelResults = [];
     fetchCleanupConfigMock.mockResolvedValue([]);
-    sweepStaleCustomRealmUsersMock.mockResolvedValue(0);
+    sweepStaleCustomRealmUsersMock.mockResolvedValue({ deletedCount: 0, errors: [] });
   });
 
   it('wires all environment runners with expected options', async () => {
@@ -146,7 +146,7 @@ describe('remove-inactive-idir-mfa-users script', () => {
   });
 
   it('sends success notification when no runner errors are reported', async () => {
-    sweepStaleCustomRealmUsersMock.mockResolvedValue(3);
+    sweepStaleCustomRealmUsersMock.mockResolvedValue({ deletedCount: 3, errors: [] });
     await importScript({ results: [{ value: { runnerName: 'dev' } }, { value: { runnerName: 'test' } }] });
 
     expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 7);
@@ -164,6 +164,17 @@ describe('remove-inactive-idir-mfa-users script', () => {
     expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
     const [, message, hasError] = sendRcNotificationMock.mock.calls[0];
     expect(message).toContain('Failed to remove inactive IDIR MFA users');
+    expect(hasError).toBeTruthy();
+  });
+
+  it('sends failed notification when the custom realm sweep reports errors, even if all runners succeed', async () => {
+    sweepStaleCustomRealmUsersMock.mockResolvedValue({ deletedCount: 1, errors: ['[dev] boom'] });
+    await importScript({ results: [{ value: { runnerName: 'dev' } }] });
+
+    expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
+    const [, message, hasError] = sendRcNotificationMock.mock.calls[0];
+    expect(message).toContain('Failed to remove inactive IDIR MFA users');
+    expect(message).toContain('Custom realm sweep errors:\n[dev] boom');
     expect(hasError).toBeTruthy();
   });
 

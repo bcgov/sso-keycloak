@@ -134,7 +134,7 @@ describe('disableCustomRealmUser', () => {
         update: vi.fn()
       }
     };
-    const pgClient = { query: vi.fn() };
+    const pgClient = { query: vi.fn(() => Promise.resolve({ rows: [{ x: 1 }] })) };
 
     const disabled = await disableCustomRealmUser(
       adminClient,
@@ -147,17 +147,19 @@ describe('disableCustomRealmUser', () => {
 
     expect(disabled).toBeNull();
     expect(adminClient.users.update).not.toHaveBeenCalled();
-    expect(pgClient.query).not.toHaveBeenCalled();
+    const [{ text }] = pgClient.query.mock.calls[0];
+    expect(text).toContain('SELECT 1');
   });
 
-  it('returns false when the user cannot be fetched', async () => {
+  it('tracks an already-disabled user for deletion when it has no pending tracking row yet', async () => {
+    const user = { id: 'user-1', username: 'someuser', enabled: false };
     const adminClient = {
       users: {
-        findOne: vi.fn(() => Promise.reject(new Error('not found'))),
+        findOne: vi.fn(() => Promise.resolve(user)),
         update: vi.fn()
       }
     };
-    const pgClient = { query: vi.fn() };
+    const pgClient = { query: vi.fn(() => Promise.resolve({ rows: [] })) };
 
     const disabled = await disableCustomRealmUser(
       adminClient,
@@ -168,7 +170,25 @@ describe('disableCustomRealmUser', () => {
       'kc_deleted_idir_users'
     );
 
-    expect(disabled).toBeNull();
+    expect(disabled).toEqual(user);
+    expect(adminClient.users.update).not.toHaveBeenCalled();
+    expect(pgClient.query).toHaveBeenCalledTimes(2);
+    const insertCall = pgClient.query.mock.calls.find(([arg]) => arg.text.includes('INSERT INTO'));
+    expect(insertCall[0].text).toContain('kc_deleted_idir_users');
+  });
+
+  it('throws when the user cannot be fetched (so the caller can retry rather than lose the link)', async () => {
+    const adminClient = {
+      users: {
+        findOne: vi.fn(() => Promise.reject(new Error('not found'))),
+        update: vi.fn()
+      }
+    };
+    const pgClient = { query: vi.fn() };
+
+    await expect(
+      disableCustomRealmUser(adminClient, 'realm-1', 'user-1', 'dev', pgClient, 'kc_deleted_idir_users')
+    ).rejects.toThrow('not found');
     expect(adminClient.users.update).not.toHaveBeenCalled();
   });
 });
@@ -184,11 +204,12 @@ describe('sweepDisabledCustomRealmUsers', () => {
         return Promise.resolve();
       })
     };
-    const adminClient = { users: { del: vi.fn(() => Promise.resolve()) } };
+    const adminClient = { users: { del: vi.fn(() => Promise.resolve()) }, refreshAsNeeded: vi.fn() };
 
     const deletedCount = await sweepDisabledCustomRealmUsers(pgClient, 'dev', adminClient, 30, 'kc_deleted_idir_users');
 
     expect(deletedCount).toBe(1);
+    expect(adminClient.refreshAsNeeded).toHaveBeenCalled();
     expect(adminClient.users.del).toHaveBeenCalledWith({ realm: 'realm-1', id: 'user-1' });
     const updateCall = pgClient.query.mock.calls.find(([arg]) => arg.text.startsWith('UPDATE'));
     expect(updateCall[0].text).toContain('kc_deleted_idir_users');
@@ -205,12 +226,32 @@ describe('sweepDisabledCustomRealmUsers', () => {
         return Promise.resolve();
       })
     };
-    const adminClient = { users: { del: vi.fn(() => Promise.reject(new Error('boom'))) } };
+    const adminClient = { users: { del: vi.fn(() => Promise.reject(new Error('boom'))) }, refreshAsNeeded: vi.fn() };
 
     const deletedCount = await sweepDisabledCustomRealmUsers(pgClient, 'dev', adminClient, 30, 'kc_deleted_idir_users');
 
     expect(deletedCount).toBe(0);
     expect(pgClient.query.mock.calls.some(([arg]) => arg.text.startsWith('UPDATE'))).toBe(false);
+  });
+
+  it('treats a 404 from Keycloak as already-deleted and marks the row completed', async () => {
+    const userData = { id: 'user-1', username: 'someuser' };
+    const pgClient = {
+      query: vi.fn((arg) => {
+        if (typeof arg === 'object' && arg.text.startsWith('SELECT')) {
+          return Promise.resolve({ rows: [{ id: 1, realm: 'realm-1', user_data: userData }] });
+        }
+        return Promise.resolve();
+      })
+    };
+    const notFoundErr = Object.assign(new Error('not found'), { response: { status: 404 } });
+    const adminClient = { users: { del: vi.fn(() => Promise.reject(notFoundErr)) }, refreshAsNeeded: vi.fn() };
+
+    const deletedCount = await sweepDisabledCustomRealmUsers(pgClient, 'dev', adminClient, 30, 'kc_deleted_idir_users');
+
+    expect(deletedCount).toBe(1);
+    const updateCall = pgClient.query.mock.calls.find(([arg]) => arg.text.startsWith('UPDATE'));
+    expect(updateCall[0].values).toEqual([1]);
   });
 });
 
@@ -230,9 +271,10 @@ describe('sweepStaleCustomRealmUsers', () => {
     getPgClientMock.mockImplementation(() => pgClients[envOrder[callIndex++]]);
     getAdminClientMock.mockResolvedValue({ users: { del: vi.fn() } });
 
-    const total = await sweepStaleCustomRealmUsers('kc_deleted_idir_users', 30);
+    const { deletedCount, errors } = await sweepStaleCustomRealmUsers('kc_deleted_idir_users', 30);
 
-    expect(total).toBe(0);
+    expect(deletedCount).toBe(0);
+    expect(errors).toEqual([]);
     expect(getAdminClientMock).toHaveBeenCalledWith('dev');
     expect(getAdminClientMock).toHaveBeenCalledWith('test');
     expect(getAdminClientMock).toHaveBeenCalledWith('prod');
@@ -242,14 +284,15 @@ describe('sweepStaleCustomRealmUsers', () => {
     expect(pgClients.prod.end).toHaveBeenCalled();
   });
 
-  it('continues to the next environment and still closes the client when one environment errors', async () => {
+  it('continues to the next environment, still closes the client, and reports the error when one environment errors', async () => {
     const pgClient = { connect: vi.fn(), end: vi.fn(), query: vi.fn(() => Promise.resolve({ rows: [] })) };
     getPgClientMock.mockReturnValue(pgClient);
     getAdminClientMock.mockResolvedValueOnce(null).mockResolvedValue({ users: { del: vi.fn() } });
 
-    const total = await sweepStaleCustomRealmUsers('kc_deleted_idir_users', 30);
+    const { deletedCount, errors } = await sweepStaleCustomRealmUsers('kc_deleted_idir_users', 30);
 
-    expect(total).toBe(0);
+    expect(deletedCount).toBe(0);
+    expect(errors).toEqual(['[dev] could not get the admin client for dev']);
     expect(getAdminClientMock).toHaveBeenCalledTimes(3);
     expect(pgClient.end).toHaveBeenCalledTimes(3);
   });

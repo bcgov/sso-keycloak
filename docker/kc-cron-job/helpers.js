@@ -66,8 +66,7 @@ export async function getAdminClient(env) {
 
     const refreshAsNeeded = async () => {
       const expiresIn = decodedToken.payload.exp * 1000 - Date.now();
-      console.log(expiresIn < this.oneMin);
-      if (expiresIn < this.oneMin) await auth();
+      if (expiresIn < oneMin) await auth();
     };
 
     kcAdminClient.reauth = auth;

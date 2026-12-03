@@ -121,16 +121,20 @@ async function main() {
 
   // Stage 2 (deleting custom realm users that have been disabled long enough) runs at the end of
   // this job, after the main batch deletion work above, rather than as a separate cron job.
-  const sweptCount = await sweepStaleCustomRealmUsers('kc_deleted_idir_mfa_users', CUSTOM_REALM_USER_DISABLE_DAYS);
+  const { deletedCount: sweptCount, errors: sweepErrors } = await sweepStaleCustomRealmUsers(
+    'kc_deleted_idir_mfa_users',
+    CUSTOM_REALM_USER_DISABLE_DAYS
+  );
 
-  const hasError = results.find((r) => r.error);
+  const hasError = Boolean(results.find((r) => r.error)) || sweepErrors.length > 0;
   const textContent = hasError ? 'Failed to remove' : 'Successfully removed';
 
   await sendRcNotification(
     'cron-remove-inactive-idir-mfa-users',
     `**[${process.env.NAMESPACE}] ${textContent} inactive IDIR MFA users** \n\n` +
       results.map((r) => JSON.stringify(r)).join('\n\n') +
-      `\n\nSwept ${sweptCount} previously disabled custom realm user(s) for deletion.`,
+      `\n\nSwept ${sweptCount} previously disabled custom realm user(s) for deletion.` +
+      (sweepErrors.length ? `\n\nCustom realm sweep errors:\n${sweepErrors.join('\n')}` : ''),
     hasError
   );
 

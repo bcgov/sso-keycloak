@@ -3,7 +3,8 @@ import {
   removeUserFromCssApp,
   MAX_DELETED_USERS_PER_RUNNER,
   removeStaleUsersByEnv,
-  deleteUserAndRecordData
+  deleteUserAndRecordData,
+  removeRealmUserFromKc
 } from '../utils/inactive-user-helpers.js';
 import {
   findCustomRealmLinkedUsers,
@@ -298,5 +299,88 @@ describe('deleteUserAndRecordData custom realm cascade', () => {
     expect(notifyRealmOwners).not.toHaveBeenCalled();
     expect(customRealmCleanup.disabledUsersByRealm.get('realm-1')).toEqual([disabledUserA]);
     expect(customRealmCleanup.disabledUsersByRealm.get('realm-2')).toEqual([disabledUserB]);
+  });
+
+  it('runs the cascade before deleting the parent account', async () => {
+    const callOrder = [];
+    findCustomRealmLinkedUsers.mockImplementationOnce(async () => {
+      callOrder.push('cascade-lookup');
+      return [{ userId: 'user-a', realmName: 'realm-1' }];
+    });
+    disableCustomRealmUser.mockImplementationOnce(async () => {
+      callOrder.push('cascade-disable');
+      return { id: 'user-a' };
+    });
+    adminClient.users.del.mockImplementationOnce(async () => {
+      callOrder.push('parent-delete');
+      return true;
+    });
+
+    await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(callOrder).toEqual(['cascade-lookup', 'cascade-disable', 'parent-delete']);
+  });
+
+  it('does not delete the parent account when the cascade lookup fails, so it can be retried next run', async () => {
+    findCustomRealmLinkedUsers.mockRejectedValueOnce(new Error('db unavailable'));
+
+    await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(adminClient.users.del).not.toHaveBeenCalled();
+  });
+
+  it('does not delete the parent account when disabling a cascade match fails, so it can be retried next run', async () => {
+    findCustomRealmLinkedUsers.mockResolvedValueOnce([{ userId: 'user-a', realmName: 'realm-1' }]);
+    disableCustomRealmUser.mockRejectedValueOnce(new Error('kc unavailable'));
+
+    await deleteUserAndRecordData(
+      'idir',
+      makeMockUser(),
+      adminClient,
+      'dev',
+      pgClient,
+      'INSERT SQL',
+      'runner',
+      customRealmCleanup
+    );
+
+    expect(adminClient.users.del).not.toHaveBeenCalled();
+  });
+});
+
+describe('removeRealmUserFromKc', () => {
+  it('treats a 404 response as already deleted (success)', async () => {
+    const notFoundErr = Object.assign(new Error('not found'), { response: { status: 404 } });
+    const adminClient = { users: { del: vi.fn(() => Promise.reject(notFoundErr)) } };
+
+    const result = await removeRealmUserFromKc(adminClient, 'realm-1', 'user-1');
+
+    expect(result).toBe(true);
+  });
+
+  it('returns false for other errors', async () => {
+    const adminClient = { users: { del: vi.fn(() => Promise.reject(new Error('boom'))) } };
+
+    const result = await removeRealmUserFromKc(adminClient, 'realm-1', 'user-1');
+
+    expect(result).toBe(false);
   });
 });
