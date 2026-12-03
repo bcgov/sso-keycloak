@@ -3,10 +3,14 @@ import {
   extractGuid,
   fetchCleanupConfig,
   findCustomRealmLinkedUsers,
+  findAllCustomRealmLinkedUsers,
   disableCustomRealmUser,
   sweepDisabledCustomRealmUsers,
   sweepStaleCustomRealmUsers,
-  notifyRealmOwners
+  notifyRealmOwners,
+  ensureBackfillScanTable,
+  getScannedRealms,
+  markRealmScanned
 } from '../utils/custom-realm-helpers.js';
 import axios from 'axios';
 
@@ -94,6 +98,79 @@ describe('findCustomRealmLinkedUsers', () => {
     const [{ text, values }] = kcPgClient.query.mock.calls[0];
     expect(text).toContain('federated_user_id = $1');
     expect(values).toEqual(['3ab123456cd78910ab1234c56de789a0@idir', ['realm-1', 'realm-2']]);
+  });
+});
+
+describe('findAllCustomRealmLinkedUsers', () => {
+  it('returns an empty array when there are no involved realms', async () => {
+    const kcPgClient = { query: vi.fn() };
+    expect(await findAllCustomRealmLinkedUsers(kcPgClient, [])).toEqual([]);
+    expect(kcPgClient.query).not.toHaveBeenCalled();
+  });
+
+  it('scans the given realms for idir/azureidir links and derives guid + parent realm', async () => {
+    const kcPgClient = {
+      query: vi.fn(() =>
+        Promise.resolve({
+          rows: [
+            { user_id: 'user-1', realm_name: 'realm-1', federated_user_id: '3ab123456cd78910ab1234c56de789a0@idir' },
+            {
+              user_id: 'user-2',
+              realm_name: 'realm-1',
+              federated_user_id: '3ab123456cd78910ab1234c56de789a0@azureidir'
+            }
+          ]
+        })
+      )
+    };
+
+    const results = await findAllCustomRealmLinkedUsers(kcPgClient, ['realm-1']);
+
+    expect(results).toEqual([
+      { userId: 'user-1', realmName: 'realm-1', parentRealm: 'idir', guid: '3ab123456cd78910ab1234c56de789a0' },
+      { userId: 'user-2', realmName: 'realm-1', parentRealm: 'azureidir', guid: '3ab123456cd78910ab1234c56de789a0' }
+    ]);
+    const [{ text, values }] = kcPgClient.query.mock.calls[0];
+    expect(text).toContain("@idir$' OR fi.federated_user_id ~* '@azureidir$'");
+    expect(values).toEqual([['realm-1']]);
+  });
+
+  it('skips rows whose federated_user_id does not resolve to a usable guid', async () => {
+    const kcPgClient = {
+      query: vi.fn(() =>
+        Promise.resolve({
+          rows: [{ user_id: 'user-1', realm_name: 'realm-1', federated_user_id: 'not-a-guid@idir' }]
+        })
+      )
+    };
+
+    expect(await findAllCustomRealmLinkedUsers(kcPgClient, ['realm-1'])).toEqual([]);
+  });
+});
+
+describe('backfill scan tracking', () => {
+  it('creates the tracking table', async () => {
+    const pgClient = { query: vi.fn(() => Promise.resolve()) };
+    await ensureBackfillScanTable(pgClient);
+    expect(pgClient.query).toHaveBeenCalledTimes(1);
+    expect(pgClient.query.mock.calls[0][0]).toContain('kc_custom_realm_backfill_scans');
+  });
+
+  it('returns the set of realms already scanned for an environment', async () => {
+    const pgClient = { query: vi.fn(() => Promise.resolve({ rows: [{ realm: 'realm-1' }, { realm: 'realm-2' }] })) };
+    const scanned = await getScannedRealms(pgClient, 'dev');
+    expect(scanned).toEqual(new Set(['realm-1', 'realm-2']));
+    const [{ text, values }] = pgClient.query.mock.calls[0];
+    expect(text).toContain('kc_custom_realm_backfill_scans');
+    expect(values).toEqual(['dev']);
+  });
+
+  it('marks a realm scanned, upserting on (environment, realm) conflict', async () => {
+    const pgClient = { query: vi.fn(() => Promise.resolve()) };
+    await markRealmScanned(pgClient, 'dev', 'realm-1');
+    const [{ text, values }] = pgClient.query.mock.calls[0];
+    expect(text).toContain('ON CONFLICT (environment, realm)');
+    expect(values).toEqual(['dev', 'realm-1']);
   });
 });
 
