@@ -33,6 +33,7 @@ spec:
         app.kubernetes.io/name: kc-cron-job
         app.kubernetes.io/instance: kc-cron-job
     spec:
+      automountServiceAccountToken: false
       initContainers:
         - name: initdb
           image: postgres:14.2-alpine
@@ -72,6 +73,13 @@ spec:
           command:
             - node
             - backfill-deleted-custom-realm-users.js
+          resources:
+            limits:
+              cpu: 0.5
+              memory: 512M
+            requests:
+              cpu: 0.25
+              memory: 256M
           env:
             - name: PGHOST
               value: kc-cron-patroni
