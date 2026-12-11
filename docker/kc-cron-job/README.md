@@ -7,6 +7,8 @@ This repository contains cron jobs for managing the keycloak instances. It conta
 
 - [Remove DC Users](./remove-dc-users.js): This script removes DC Users to prevent build up, as each authentication creates a unique user in keycloak.
 
+- [Backfill Deleted Custom Realm Users](./backfill-deleted-custom-realm-users.js): A one-off script (see below) that backfills the custom realm cascade cleanup for users whose upstream idir/azureidir account was already deleted before that cascade logic existed.
+
 All jobs run in the tools namespace, and manage the three dev/test/prod environments at once.
 
 ## Local Development
@@ -56,3 +58,41 @@ will be required. They are not currently needed.
 The cron jobs can be redeployed from the [helm chart](../../helm/kc-cron-job/README.md). The repository contains make commands for deploying and upgrading.
 
 The helm chart will deploy both jobs. Code changes merged into dev will deploy a new image which will be pulled for the next run in sandbox. For production the [production github action](../../.github/workflows/publish-kc-cron-production.yml) can be run.
+
+## One-off: Backfill Deleted Custom Realm Users
+
+`remove-inactive-idir-users.js` / `remove-inactive-idir-mfa-users.js` cascade-disable a linked
+custom realm user the moment their upstream idir/azureidir account is detected as deleted. That
+cascade only fires going forward. `backfill-deleted-custom-realm-users.js` is a one-off script that
+backfills this for users whose upstream account was already deleted before the cascade existed.
+
+For each opted-in custom realm (from the realm registry's `/api/users/cleanup` endpoint), it scans
+every `federated_identity` link pointing at an idir/azureidir guid, checks each guid directly
+against the upstream directory (BCeID webservice / MS Graph), and for guids that no longer exist,
+disables the linked custom realm user via the same `disableCustomRealmUser` path the live cron
+uses — writing into the same `kc_deleted_idir_users` / `kc_deleted_idir_mfa_users` tracking tables.
+No new deletion logic is introduced: the existing cron's sweep stage will hard-delete these users
+after the normal retention period, and realm owners are notified the same way.
+
+Because this can scan a large number of realms/users, it tracks progress in a new
+`kc_custom_realm_backfill_scans` table (`environment`, `realm`, `scanned_at`), created automatically
+on first run. A realm is only marked scanned once it completes without a fatal error, so re-running
+the script is safe — already-completed `(environment, realm)` pairs are skipped, and only
+interrupted or not-yet-run realms are (re)scanned. To force a realm to be re-scanned, delete its row
+from that table.
+
+This script is not deployed via the helm chart (it's meant to be run once). To run it in a cluster,
+apply the pre-built Job manifest at
+[`k8s/kc-cron-job/backfill-custom-realm-users-job.yaml`](../../k8s/kc-cron-job/backfill-custom-realm-users-job.yaml)
+instead of cloning/editing the CronJob by hand. It mirrors the CronJob's pod spec (same
+`kc-cron-job-secret` env vars, same table-creation pattern in the init container) with the command
+overridden to run this script. Fill in the placeholders noted at the top of the file (job name,
+namespace, image tag) for the target cluster, then:
+
+```sh
+oc apply -f k8s/kc-cron-job/backfill-custom-realm-users-job.yaml
+```
+
+Make sure the deployed `kc-cron-job` image already includes this script (i.e. it has been merged
+and published via the normal [publish workflow](../../.github/workflows/publish-image-kc-cron-job.yml))
+before applying the Job.
