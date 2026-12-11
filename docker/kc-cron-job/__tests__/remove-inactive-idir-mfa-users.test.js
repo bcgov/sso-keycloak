@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const removeStaleUsersByEnvMock = vi.fn();
 const sendRcNotificationMock = vi.fn(async () => true);
 const deleteLegacyDataMock = vi.fn(async () => true);
+const deleteLegacyAuditDataMock = vi.fn(async () => true);
 const getPgClientMock = vi.fn(() => ({ name: 'pgClient' }));
 const acquireTokenByClientCredentialMock = vi.fn(async () => ({ accessToken: 'fake-token' }));
 const axiosGetMock = vi.fn();
@@ -29,6 +30,7 @@ vi.mock('../helpers.js', () => ({
   getKcEnvPgClient: getKcEnvPgClientMock,
   sendRcNotification: sendRcNotificationMock,
   deleteLegacyData: deleteLegacyDataMock,
+  deleteLegacyAuditData: deleteLegacyAuditDataMock,
   log: vi.fn(),
   handleError: vi.fn()
 }));
@@ -219,6 +221,7 @@ describe('remove-inactive-idir-mfa-users script', () => {
     await importScript();
 
     expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 60, 'AND deleted = true');
+    expect(deleteLegacyAuditDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users_audit', 180);
   });
 
   it('exposes skip/delete callbacks in opts with expected decisions', async () => {

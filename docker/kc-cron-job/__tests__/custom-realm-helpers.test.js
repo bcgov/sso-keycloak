@@ -278,6 +278,41 @@ describe('sweepDisabledCustomRealmUsers', () => {
     expect(deletedCount).toBe(0);
     expect(failures).toEqual(['[dev] could not delete tracked disabled user someuser from realm realm-1']);
   });
+
+  it('limits concurrent deletions and refreshes the token once per batch', async () => {
+    const rows = Array.from({ length: 6 }, (_, index) => ({
+      id: index + 1,
+      realm: 'realm-1',
+      user_data: { id: `user-${index + 1}`, username: `someuser-${index + 1}` }
+    }));
+    const pgClient = {
+      query: vi.fn((arg) => {
+        if (typeof arg === 'object' && arg.text.startsWith('SELECT')) {
+          return Promise.resolve({ rows });
+        }
+        return Promise.resolve();
+      })
+    };
+    let activeDeletes = 0;
+    let maxActiveDeletes = 0;
+    const adminClient = {
+      users: {
+        del: vi.fn(async () => {
+          activeDeletes++;
+          maxActiveDeletes = Math.max(maxActiveDeletes, activeDeletes);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          activeDeletes--;
+        })
+      },
+      refreshAsNeeded: vi.fn()
+    };
+
+    const deletedCount = await sweepDisabledCustomRealmUsers(pgClient, 'dev', adminClient, 30, 'kc_deleted_idir_users');
+
+    expect(deletedCount).toBe(6);
+    expect(maxActiveDeletes).toBeLessThanOrEqual(5);
+    expect(adminClient.refreshAsNeeded).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('sweepStaleCustomRealmUsers', () => {

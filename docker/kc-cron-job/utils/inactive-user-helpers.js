@@ -95,7 +95,8 @@ export async function deleteUserAndRecordData(
   pgClient,
   insertSql,
   runnerName,
-  customRealmCleanup
+  customRealmCleanup,
+  auditTableName
 ) {
   const idirUserGuid = String(user?.attributes?.idir_user_guid || '').toLowerCase();
 
@@ -162,6 +163,14 @@ export async function deleteUserAndRecordData(
 
   await pgClient.query({ text: insertSql, values });
 
+  if (auditTableName && ['idir', 'azureidir'].includes(realm) && user?.attributes?.idir_user_guid) {
+    await pgClient.query({
+      text: `INSERT INTO ${auditTableName} (guid, email, realm, environment, deleted_at)
+                 VALUES ($1, $2, $3, $4, NOW())`,
+      values: [String(user?.attributes?.idir_user_guid).toLowerCase(), user?.email, realm, env]
+    });
+  }
+
   const standardRealmUsers = await adminClient.users.find({ realm: 'standard', username: `${idirUserGuid}@${realm}` });
 
   if (standardRealmUsers && standardRealmUsers.length > 0) {
@@ -227,7 +236,7 @@ export async function processUserBatch(
   pgClient,
   insertSql,
   runnerName,
-  { realm, shouldSkip, shouldDelete, customRealmCleanup }
+  { realm, shouldSkip, shouldDelete, customRealmCleanup, auditTableName }
 ) {
   let count = 0;
   for (const user of users) {
@@ -242,7 +251,8 @@ export async function processUserBatch(
         pgClient,
         insertSql,
         runnerName,
-        customRealmCleanup
+        customRealmCleanup,
+        auditTableName
       );
       if (!deleted) {
         log(`[${runnerName}] ${user.username} was not deleted this run, will retry next run`);
@@ -284,6 +294,7 @@ export function shouldStopProcessing(count, total, max, deletedUserCount) {
  * @param {import('./custom-realm-helpers.js').CleanupRealmConfig[]} options.customRealmCleanup.realmConfigs - Opted-in custom realm configs (name + notification preferences) to search for a matching federated identity link
  * @param {string} options.customRealmCleanup.tableName - Tracking table to write disablement records to (same table the base job uses)
  * @param {Map<string, UserRepresentation[]>} [options.customRealmCleanup.disabledUsersByRealm] - Shared accumulator that disabled users are appended to, keyed by realm name
+ * @param {string} [options.auditTableName] - Name of the audit table to record deletion events
  */
 export async function removeStaleUsersByEnv(
   env,
@@ -291,7 +302,7 @@ export async function removeStaleUsersByEnv(
   runnerName,
   startFrom,
   callback,
-  { realm, insertSql, shouldSkip, shouldDelete, customRealmCleanup }
+  { realm, insertSql, shouldSkip, shouldDelete, customRealmCleanup, auditTableName }
 ) {
   try {
     let deletedUserCount = 0;
@@ -312,7 +323,8 @@ export async function removeStaleUsersByEnv(
         realm,
         shouldSkip,
         shouldDelete,
-        customRealmCleanup
+        customRealmCleanup,
+        auditTableName
       });
       deletedUserCount += usersDeleted;
       if (shouldStopProcessing(count, total, max, deletedUserCount)) break;
