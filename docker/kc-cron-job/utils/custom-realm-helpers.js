@@ -168,6 +168,7 @@ export async function disableCustomRealmUser(adminClient, realm, userId, env, pg
  * @param {KeycloakAdminClient} adminClient - Keycloak admin client instance for this environment
  * @param {number} disableRetentionDays - Number of days a user must stay disabled before deletion
  * @param {string} tableName - Tracking table to sweep (`kc_deleted_idir_users` or `kc_deleted_idir_mfa_users`)
+ * @param {string} [auditTableName] - Optional audit table to record completed deletions
  * @param {string[]} [failures] - Optional accumulator that per-row deletion failure messages are pushed to, so the
  *   caller can surface them (e.g. in job status notifications) instead of them only being logged
  * @returns {Promise<number>} - Number of users deleted

@@ -182,7 +182,11 @@ describe('remove-inactive-idir-mfa-users script', () => {
     sweepStaleCustomRealmUsersMock.mockResolvedValue({ deletedCount: 3, errors: [] });
     await importScript({ results: [{ value: { runnerName: 'dev' } }, { value: { runnerName: 'test' } }] });
 
-    expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 7);
+    expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith(
+      'kc_deleted_idir_mfa_users',
+      7,
+      'kc_deleted_idir_mfa_users_audit'
+    );
     expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
     const [jobName, message, hasError] = sendRcNotificationMock.mock.calls[0];
     expect(jobName).toBe('cron-remove-inactive-idir-mfa-users');

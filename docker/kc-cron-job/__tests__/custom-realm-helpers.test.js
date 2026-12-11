@@ -272,6 +272,7 @@ describe('sweepDisabledCustomRealmUsers', () => {
       adminClient,
       30,
       'kc_deleted_idir_users',
+      undefined,
       failures
     );
 
