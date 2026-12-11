@@ -166,7 +166,8 @@ async function main() {
   // this job, after the main batch deletion work above, rather than as a separate cron job.
   const { deletedCount: sweptCount, errors: sweepErrors } = await sweepStaleCustomRealmUsers(
     'kc_deleted_idir_users',
-    CUSTOM_REALM_USER_DISABLE_DAYS
+    CUSTOM_REALM_USER_DISABLE_DAYS,
+    'kc_deleted_idir_users_audit'
   );
 
   const hasError = Boolean(results.find((r) => r.error)) || sweepErrors.length > 0;

@@ -178,6 +178,7 @@ export async function sweepDisabledCustomRealmUsers(
   adminClient,
   disableRetentionDays,
   tableName,
+  auditTableName,
   failures = []
 ) {
   const selectResult = await pgClient.query({
@@ -210,7 +211,7 @@ export async function sweepDisabledCustomRealmUsers(
 
         if (userData?.attributes?.idir_user_guid) {
           await pgClient.query({
-            text: `INSERT INTO ${tableName}_audit (guid, email, realm, environment, deleted_at)
+            text: `INSERT INTO ${auditTableName} (guid, email, realm, environment, deleted_at)
                  VALUES ($1, $2, $3, $4, NOW())`,
             values: [String(userData?.attributes?.idir_user_guid || '').toLowerCase(), userData?.email, row.realm, env]
           });
@@ -274,7 +275,7 @@ export async function notifyRealmOwners(realm, disabledUsers) {
  * @param {number} disableRetentionDays - Number of days a user must stay disabled before deletion
  * @returns {Promise<{deletedCount: number, errors: string[]}>} - Total number of users deleted across all environments, and any per-environment error messages
  */
-export async function sweepStaleCustomRealmUsers(tableName, disableRetentionDays) {
+export async function sweepStaleCustomRealmUsers(tableName, disableRetentionDays, auditTableName) {
   const results = await Promise.all(
     ['dev', 'test', 'prod'].map(async (env) => {
       const errors = [];
@@ -290,6 +291,7 @@ export async function sweepStaleCustomRealmUsers(tableName, disableRetentionDays
           adminClient,
           disableRetentionDays,
           tableName,
+          auditTableName,
           errors
         );
       } catch (err) {
