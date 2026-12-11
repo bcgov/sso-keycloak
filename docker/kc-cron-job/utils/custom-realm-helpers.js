@@ -209,7 +209,7 @@ export async function sweepDisabledCustomRealmUsers(
           values: [row.id]
         });
 
-        if (userData?.attributes?.idir_user_guid) {
+        if (auditTableName && userData?.attributes?.idir_user_guid) {
           await pgClient.query({
             text: `INSERT INTO ${auditTableName} (guid, email, realm, environment, deleted_at)
                  VALUES ($1, $2, $3, $4, NOW())`,
