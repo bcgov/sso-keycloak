@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const removeStaleUsersByEnvMock = vi.fn();
 const sendRcNotificationMock = vi.fn(async () => true);
 const deleteLegacyDataMock = vi.fn(async () => true);
+const deleteLegacyAuditDataMock = vi.fn(async () => true);
 const getPgClientMock = vi.fn(() => ({ name: 'pgClient' }));
 const acquireTokenByClientCredentialMock = vi.fn(async () => ({ accessToken: 'fake-token' }));
 const axiosGetMock = vi.fn();
@@ -29,6 +30,7 @@ vi.mock('../helpers.js', () => ({
   getKcEnvPgClient: getKcEnvPgClientMock,
   sendRcNotification: sendRcNotificationMock,
   deleteLegacyData: deleteLegacyDataMock,
+  deleteLegacyAuditData: deleteLegacyAuditDataMock,
   log: vi.fn(),
   handleError: vi.fn()
 }));
@@ -180,7 +182,11 @@ describe('remove-inactive-idir-mfa-users script', () => {
     sweepStaleCustomRealmUsersMock.mockResolvedValue({ deletedCount: 3, errors: [] });
     await importScript({ results: [{ value: { runnerName: 'dev' } }, { value: { runnerName: 'test' } }] });
 
-    expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 7);
+    expect(sweepStaleCustomRealmUsersMock).toHaveBeenCalledWith(
+      'kc_deleted_idir_mfa_users',
+      7,
+      'kc_deleted_idir_mfa_users_audit'
+    );
     expect(sendRcNotificationMock).toHaveBeenCalledTimes(1);
     const [jobName, message, hasError] = sendRcNotificationMock.mock.calls[0];
     expect(jobName).toBe('cron-remove-inactive-idir-mfa-users');
@@ -219,6 +225,7 @@ describe('remove-inactive-idir-mfa-users script', () => {
     await importScript();
 
     expect(deleteLegacyDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users', 60, 'AND deleted = true');
+    expect(deleteLegacyAuditDataMock).toHaveBeenCalledWith('kc_deleted_idir_mfa_users_audit', 180);
   });
 
   it('exposes skip/delete callbacks in opts with expected decisions', async () => {

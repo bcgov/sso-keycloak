@@ -186,3 +186,26 @@ export async function deleteLegacyData(tableName, retentionPeriodDays, extraWher
     await client.end();
   }
 }
+
+/**
+ *
+ * @param {*} tableName - Name of the table to delete old audit logs from
+ * @param {*} retentionPeriodDays - Number of days to retain audit logs before deletion
+ * @returns {Promise<void>} - Returns a promise that resolves when the deletion is complete
+ */
+export async function deleteLegacyAuditData(tableName, retentionPeriodDays) {
+  console.info('Removing old audit logs from database...');
+  let client;
+  try {
+    client = getPgClient();
+    await client.connect();
+    const query = `DELETE from ${tableName} where deleted_at < NOW() - INTERVAL '${retentionPeriodDays} DAYS';`;
+    console.info(`Running delete query: ${query}`);
+    await client.query(query);
+    console.info('Completed running delete query');
+  } catch (e) {
+    console.error(e);
+  } finally {
+    await client.end();
+  }
+}

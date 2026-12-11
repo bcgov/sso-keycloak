@@ -1,5 +1,13 @@
 import { parallel, reflectAll } from 'async';
-import { getPgClient, getKcEnvPgClient, sendRcNotification, deleteLegacyData, log, handleError } from './helpers.js';
+import {
+  getPgClient,
+  getKcEnvPgClient,
+  sendRcNotification,
+  deleteLegacyData,
+  log,
+  handleError,
+  deleteLegacyAuditData
+} from './helpers.js';
 import { removeStaleUsersByEnv } from './utils/inactive-user-helpers.js';
 import { checkUserExistsAtEntra } from './utils/ms-graph.js';
 import { fetchCleanupConfig, sweepStaleCustomRealmUsers, notifyRealmOwners } from './utils/custom-realm-helpers.js';
@@ -118,7 +126,8 @@ async function main() {
     shouldDelete: shouldDeleteUser,
     customRealmCleanup: kcPgClient
       ? { kcPgClient, realmConfigs, tableName: 'kc_deleted_idir_mfa_users', disabledUsersByRealm }
-      : undefined
+      : undefined,
+    auditTableName: 'kc_deleted_idir_mfa_users_audit'
   });
 
   const devOpts = makeOpts(devKcPgClient);
@@ -151,7 +160,8 @@ async function main() {
   // this job, after the main batch deletion work above, rather than as a separate cron job.
   const { deletedCount: sweptCount, errors: sweepErrors } = await sweepStaleCustomRealmUsers(
     'kc_deleted_idir_mfa_users',
-    CUSTOM_REALM_USER_DISABLE_DAYS
+    CUSTOM_REALM_USER_DISABLE_DAYS,
+    'kc_deleted_idir_mfa_users_audit'
   );
 
   const hasError = Boolean(results.find((r) => r.error)) || sweepErrors.length > 0;
@@ -170,6 +180,12 @@ async function main() {
     'kc_deleted_idir_mfa_users',
     Number.parseInt(process.env.INACTIVE_IDIR_USERS_RETENTION_DAYS ?? '', 10) || 60,
     'AND deleted = true'
+  );
+
+  // Delete legacy audit data for idir users older than 6 months
+  await deleteLegacyAuditData(
+    'kc_deleted_idir_mfa_users_audit',
+    Number.parseInt(process.env.INACTIVE_IDIR_USERS_AUDIT_RETENTION_DAYS ?? '', 10) || 180
   );
 }
 

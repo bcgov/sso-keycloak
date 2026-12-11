@@ -46,6 +46,14 @@ spec:
                     alter table public.kc_deleted_idir_users alter column realm type varchar(100);
                     alter table public.kc_deleted_idir_users add column if not exists disabled_at timestamp with time zone;
                     alter table public.kc_deleted_idir_users add column if not exists deleted BOOLEAN NOT NULL default true;
+                    create table if not exists public.kc_deleted_idir_users_audit (
+                        id serial NOT NULL,
+                        guid varchar(50),
+                        email varchar(100),
+                        realm varchar(100),
+                        environment varchar(50),
+                        deleted_at timestamp with time zone
+                    );
                   EOF
               env:
                 - name: PGHOST
@@ -300,6 +308,11 @@ spec:
                     secretKeyRef:
                       name: kc-cron-job-secret
                       key: inactive-idir-users-retention-days
+                - name: INACTIVE_IDIR_USERS_AUDIT_RETENTION_DAYS
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: inactive-idir-users-audit-retention-days
                 - name: CUSTOM_REALM_USER_DISABLE_DAYS
                   valueFrom:
                     secretKeyRef:

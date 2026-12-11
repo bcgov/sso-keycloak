@@ -58,6 +58,7 @@ kc-cron-job-secret:
 		--from-literal=rc-webhook=${RC_WEBHOOK} \
 		--from-literal=dc-users-retention-days=${DC_USERS_RETENTION_DAYS} \
 		--from-literal=inactive-idir-users-retention-days=${INACTIVE_IDIR_USERS_RETENTION_DAYS} \
+		--from-literal=inactive-idir-users-audit-retention-days=${INACTIVE_IDIR_USERS_AUDIT_RETENTION_DAYS} \
 		--from-literal=dev-kc-url=${DEV_KEYCLOAK_URL} \
 		--from-literal=test-kc-url=${TEST_KEYCLOAK_URL} \
 		--from-literal=prod-kc-url=${PROD_KEYCLOAK_URL} \
