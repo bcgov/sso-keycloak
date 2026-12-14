@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { log, handleError, getPgClient, getAdminClient } from '../helpers.js';
 import { removeRealmUserFromKc } from './inactive-user-helpers.js';
-import { escape, pick } from 'lodash';
+import _ from 'lodash';
 import { sendEmail } from './ches.js';
 
 const DISABLE_RETENTION_DAYS = Number.parseInt(process.env.CUSTOM_REALM_USER_DISABLE_DAYS ?? '', 10) || 7;
@@ -150,7 +150,7 @@ export async function disableCustomRealmUser(adminClient, realm, userId, env, pg
     realm,
     env,
     JSON.stringify(
-      pick(user, ['id', 'username', 'email', 'firstName', 'lastName', 'enabled', 'attributes', 'emailVerified'])
+      _.pick(user, ['id', 'username', 'email', 'firstName', 'lastName', 'enabled', 'attributes', 'emailVerified'])
     ) || '',
     [],
     [],
@@ -246,11 +246,11 @@ export async function notifyRealmOwners(realm, disabledUsers) {
       to: realm.notifications,
       body: `
       <p>Hello,</p>
-      <p>The following user accounts have been removed, and are disabled in your realm <strong>${escape(
+      <p>The following user accounts have been removed, and are disabled in your realm <strong>${_.escape(
         realm.name
       )}</strong>:</p>
       <ul>
-        ${disabledUsers.map((user) => `<li>${escape(user.email || user.username)}</li>`).join(' ')}
+        ${disabledUsers.map((user) => `<li>${_.escape(user.email || user.username)}</li>`).join(' ')}
       </ul>
       <p>They will be automatically deleted after ${DISABLE_RETENTION_DAYS} days.</p>
       <p>
