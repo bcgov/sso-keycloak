@@ -1,6 +1,6 @@
 dependencies:
 - name: patroni
   repository: https://bcgov.github.io/sso-helm-charts
-  version: 1.5.1
-digest: sha256:df1184647e069e0affc7f3bf829dc305b335f43f627c4e2bf93c78360423b876
-generated: "2022-06-24T10:29:04.9225904-07:00"
+  version: 1.6.2
+digest: sha256:15a3403060c738d2f6fe4dc55151b8c6edbae2f8d7696395fbc0e3c74616f29b
+generated: "2026-12-01T15:55:36.701800344-07:00"

@@ -1,11 +1,13 @@
 # About
 
-This repository contains cron jobs for managing the keycloak instances. It contains two jobs:
+This repository contains cron jobs for managing the keycloak instances. It contains three jobs:
 
 - [Remove Inactive IDIR Users](./remove-inactive-idir-users.js): A script to check keycloak users against the IDIR directory, and remove and users that are no longer in the directory.
+- [Remove Inactive IDIR-MFA Users](./remove-inactive-idir-mfa-users.js): A script to check keycloak users against the MS Graph directory, and remove and users that are no longer in the directory.
+
 - [Remove DC Users](./remove-dc-users.js): This script removes DC Users to prevent build up, as each authentication creates a unique user in keycloak.
 
-Both jobs run in the tools namespace, and manage the three dev/test/prod environments at once.
+All jobs run in the tools namespace, and manage the three dev/test/prod environments at once.
 
 ## Local Development
 
