@@ -1,4 +1,4 @@
-FROM node:26.14.0-alpine
+FROM node:26.15.1-alpine
 
 RUN npm install --global --ignore-scripts yarn@1.22.22
 
