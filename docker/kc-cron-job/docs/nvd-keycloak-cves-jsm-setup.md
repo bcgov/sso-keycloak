@@ -8,6 +8,7 @@ The [`nvd-keycloak-cves.js`](../nvd-keycloak-cves.js) cron job runs every hour (
 - **Deduplication:** each alert is sent with `alias` = CVE ID (e.g. `CVE-2026-12345`). While an alert with that alias is open, JSM does not create a new one. It increments the existing alert's count instead. The same CVE therefore does not create multiple alerts across the overlapping runs or when NVD re-modifies the record.
 - **Priority:** CVSS >= 9.0 is `P1`, 7.0 to 8.9 is `P2`.
 - **Unscored CVEs** (NVD "awaiting analysis") are skipped. When NVD scores them the record is modified again, so they alert at that point.
+- **Alert cap:** at most 10 alerts are sent per run (`MAX_ALERTS_PER_RUN` in `utils/nvd-cves.js`), highest CVSS first. If more CVEs match, the skipped CVE IDs are logged and posted to Rocket.Chat. Because the window overlaps, skipped CVEs are retried on the next runs only while they are still inside the 3 hour window.
 - **Failures:** NVD or JSM errors are posted to Rocket.Chat (`RC_WEBHOOK`) like the other cron jobs and the job exits non-zero.
 
 ## 1. Create the JSM integration

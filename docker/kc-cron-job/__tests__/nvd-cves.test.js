@@ -53,6 +53,16 @@ describe('nvd-cves', () => {
     expect(critical.alias).toBe(high.alias);
   });
 
+  it('caps alerts per run, keeping the highest scored CVEs', () => {
+    const many = Array.from({ length: 12 }, (_, i) =>
+      cve({ id: `CVE-${i}`, metrics: { cvssMetricV31: [{ cvssData: { baseScore: 7 + i / 10 } }] } })
+    );
+    const { selected, skipped } = limitAlerts(many);
+    expect(selected).toHaveLength(10);
+    expect(skipped.map((c) => c.id)).toEqual(['CVE-1', 'CVE-0']);
+    expect(selected[0].id).toBe('CVE-11');
+  });
+
   it('paginates through results', async () => {
     axios.get
       .mockResolvedValueOnce({ data: { totalResults: 2, vulnerabilities: [{ cve: cve({ id: 'A' }) }] } })

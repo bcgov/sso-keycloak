@@ -25,8 +25,19 @@ async function main() {
     const relevant = cves.filter(isRelevantCve);
     console.info(`Found ${cves.length} CVEs, ${relevant.length} with CVSS >= 7.0`);
 
+    const { selected, skipped } = limitAlerts(relevant);
+    if (skipped.length > 0) {
+      const skippedIds = skipped.map((cve) => cve.id).join(', ');
+      console.warn(`Alert limit of ${MAX_ALERTS_PER_RUN} reached, not sending alerts for: ${skippedIds}`);
+      await sendRcNotification(
+        'nvd-keycloak-cves',
+        `**Alert limit of ${MAX_ALERTS_PER_RUN} reached.** No JSM alerts were sent for: ${skippedIds}`,
+        true
+      );
+    }
+
     const failures = [];
-    for (const cve of relevant) {
+    for (const cve of selected) {
       try {
         await sendJsmAlert(buildAlert(cve), webhookUrl, apiKey);
         console.info(`Sent alert for ${cve.id}`);

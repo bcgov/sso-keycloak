@@ -45,6 +45,17 @@ export const isRelevantCve = (cve) => {
   return score !== null && score >= MIN_CVSS_SCORE;
 };
 
+/**
+ * Caps the number of alerts per run, keeping the highest scored CVEs first.
+ * @param {object[]} cves - Relevant NVD CVE objects
+ * @param {number} max - Maximum number of CVEs to keep
+ * @returns {{selected: object[], skipped: object[]}}
+ */
+export const limitAlerts = (cves, max = MAX_ALERTS_PER_RUN) => {
+  const sorted = [...cves].sort((a, b) => getMaxCvssScore(b) - getMaxCvssScore(a));
+  return { selected: sorted.slice(0, max), skipped: sorted.slice(max) };
+};
+
 const getEnglishDescription = (cve) =>
   (cve.descriptions || []).find((d) => d.lang === 'en')?.value || 'No description available.';
 
