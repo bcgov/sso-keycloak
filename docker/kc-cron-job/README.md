@@ -7,6 +7,8 @@ This repository contains cron jobs for managing the keycloak instances. It conta
 
 - [Remove DC Users](./remove-dc-users.js): This script removes DC Users to prevent build up, as each authentication creates a unique user in keycloak.
 
+- [NVD Keycloak CVEs](./nvd-keycloak-cves.js): Runs hourly, checks the [NVD](https://nvd.nist.gov/) for CVEs mentioning Keycloak that changed in the last 3 hours with a CVSS score >= 7.0, and creates a Jira Service Management alert for each. The job is stateless; JSM deduplicates by using the CVE ID as the alert alias. See the [JSM setup guide](./docs/nvd-keycloak-cves-jsm-setup.md). Requires the `jsm-webhook-url` and `jsm-api-key` keys in `kc-cron-job-secret`.
+
 All jobs run in the tools namespace, and manage the three dev/test/prod environments at once.
 
 ## Local Development

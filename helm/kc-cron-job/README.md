@@ -40,6 +40,9 @@ export PGDATABASE=
 export CSS_API_URL=http://localhost:8080/app
 export CSS_API_AUTH_SECRET=
 export RC_WEBHOOK=
+# JSM alerting for the NVD Keycloak CVE job, see docker/kc-cron-job/docs/nvd-keycloak-cves-jsm-setup.md
+export JSM_WEBHOOK_URL=
+export JSM_API_KEY=
 export DC_USERS_RETENTION_DAYS=
 export INACTIVE_IDIR_USERS_RETENTION_DAYS=
 export GH_SITMINDER_TESTS_APP_ID=

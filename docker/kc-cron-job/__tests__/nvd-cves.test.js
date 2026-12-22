@@ -1,0 +1,64 @@
+import { vi, expect, describe, it, beforeEach } from 'vitest';
+import axios from 'axios';
+import { getTimeWindow, getMaxCvssScore, isRelevantCve, buildAlert, fetchKeycloakCves } from '../utils/nvd-cves.js';
+
+vi.mock('axios');
+
+const cve = (overrides = {}) => ({
+  id: 'CVE-2026-0001',
+  vulnStatus: 'Analyzed',
+  descriptions: [
+    { lang: 'es', value: 'hola' },
+    { lang: 'en', value: 'A Keycloak flaw' }
+  ],
+  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.1 } }] },
+  ...overrides
+});
+
+describe('nvd-cves', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('builds a 3 hour window', () => {
+    const { start, end } = getTimeWindow(new Date('2026-01-01T12:00:00.000Z'), 3);
+    expect(start).toBe('2026-01-01T09:00:00.000Z');
+    expect(end).toBe('2026-01-01T12:00:00.000Z');
+  });
+
+  it('prefers v3/v4 scores and falls back to v2', () => {
+    expect(
+      getMaxCvssScore(
+        cve({
+          metrics: { cvssMetricV31: [{ cvssData: { baseScore: 5 } }], cvssMetricV2: [{ cvssData: { baseScore: 9 } }] }
+        })
+      )
+    ).toBe(5);
+    expect(getMaxCvssScore(cve({ metrics: { cvssMetricV2: [{ cvssData: { baseScore: 7.5 } }] } }))).toBe(7.5);
+    expect(getMaxCvssScore(cve({ metrics: {} }))).toBeNull();
+  });
+
+  it('only treats scored, non-rejected CVEs at or above 7.0 as relevant', () => {
+    expect(isRelevantCve(cve())).toBe(true);
+    expect(isRelevantCve(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 6.9 } }] } }))).toBe(false);
+    expect(isRelevantCve(cve({ metrics: {} }))).toBe(false);
+    expect(isRelevantCve(cve({ vulnStatus: 'Rejected' }))).toBe(false);
+  });
+
+  it('uses the CVE id as the dedupe alias and maps priority', () => {
+    const high = buildAlert(cve());
+    expect(high.alias).toBe('CVE-2026-0001');
+    expect(high.priority).toBe('P2');
+    expect(high.description).toContain('A Keycloak flaw');
+    const critical = buildAlert(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.8 } }] } }));
+    expect(critical.priority).toBe('P1');
+    expect(critical.alias).toBe(high.alias);
+  });
+
+  it('paginates through results', async () => {
+    axios.get
+      .mockResolvedValueOnce({ data: { totalResults: 2, vulnerabilities: [{ cve: cve({ id: 'A' }) }] } })
+      .mockResolvedValueOnce({ data: { totalResults: 2, vulnerabilities: [{ cve: cve({ id: 'B' }) }] } });
+    const result = await fetchKeycloakCves({ start: 's', end: 'e' });
+    expect(result.map((c) => c.id)).toEqual(['A', 'B']);
+    expect(axios.get.mock.calls[1][1].params.startIndex).toBe(1);
+  });
+});

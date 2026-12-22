@@ -17,10 +17,13 @@ enableRemoveVcUsersJob: true
 
 enableSiteminderTests: true
 
+enableNvdKeycloakCves: true
+
 namespace:
   rmInactiveUsers: 'e4ca1d-tools'
   rmVcUsers: 'e4ca1d-tools'
   siteminderTests: 'e4ca1d-tools'
+  nvdKeycloakCves: 'e4ca1d-tools'
 
 pvc:
   name: sso-keycloak-logs
