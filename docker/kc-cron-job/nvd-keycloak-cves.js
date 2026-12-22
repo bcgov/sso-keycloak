@@ -6,7 +6,9 @@ dotenv.config();
 
 // The job runs hourly but looks back 3 hours so a missed or failed run is covered by the next ones.
 // It is stateless: repeated CVEs are deduplicated by JSM using the CVE ID as the alert alias.
-const LOOKBACK_HOURS = 3;
+// LOOKBACK_HOURS can be set to override the window, e.g. for local testing.
+const parsedLookback = Number(process.env.LOOKBACK_HOURS);
+const LOOKBACK_HOURS = parsedLookback > 0 ? parsedLookback : 3;
 
 async function main() {
   console.info('Starting nvd-keycloak-cves');
