@@ -113,7 +113,7 @@ We do make use of uptime monitoring to help report out on our service levels. We
 
 
 
-[See more details](https://uptime.com/statuspage/bcgov-sso-gold)
+[See more details](https://status.loginproxy.gov.bc.ca/)
 
 **Cost**
 
