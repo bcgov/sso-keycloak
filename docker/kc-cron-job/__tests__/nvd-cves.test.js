@@ -43,9 +43,10 @@ describe('nvd-cves', () => {
     expect(getMaxCvssScore(cve({ metrics: {} }))).toBeNull();
   });
 
-  it('only treats scored, non-rejected CVEs at or above 7.0 as relevant', () => {
+  it('only treats scored, non-rejected CVEs at or above 4.0 as relevant', () => {
     expect(isRelevantCve(cve())).toBe(true);
-    expect(isRelevantCve(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 6.9 } }] } }))).toBe(false);
+    expect(isRelevantCve(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 4.0 } }] } }))).toBe(true);
+    expect(isRelevantCve(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 3.9 } }] } }))).toBe(false);
     expect(isRelevantCve(cve({ metrics: {} }))).toBe(false);
     expect(isRelevantCve(cve({ vulnStatus: 'Rejected' }))).toBe(false);
   });
@@ -53,10 +54,15 @@ describe('nvd-cves', () => {
   it('uses the CVE id as the dedupe alias and maps priority', () => {
     const high = buildAlert(cve());
     expect(high.alias).toBe('CVE-2026-0001');
-    expect(high.priority).toBe('P2');
+    expect(high.priority).toBe('P5');
     expect(high.description).toContain('A Keycloak flaw');
     const critical = buildAlert(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.8 } }] } }));
-    expect(critical.priority).toBe('P1');
+    expect(critical.priority).toBe('P5');
+    expect(critical.message).toMatch(/^\[CRITICAL\]/);
+    expect(high.message).toMatch(/^\[HIGH\]/);
+    const medium = buildAlert(cve({ metrics: { cvssMetricV31: [{ cvssData: { baseScore: 5.3 } }] } }));
+    expect(medium.priority).toBe('P5');
+    expect(medium.message).toMatch(/^\[MEDIUM\]/);
     expect(critical.alias).toBe(high.alias);
   });
 

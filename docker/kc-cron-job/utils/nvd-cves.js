@@ -1,7 +1,9 @@
 import axios from 'axios';
 
 export const NVD_API_URL = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
-export const MIN_CVSS_SCORE = 7.0;
+
+export const MED_CVSS_SCORE = 4.0;
+export const HIGH_CVSS_SCORE = 7.0;
 export const CRITICAL_CVSS_SCORE = 9.0;
 export const MAX_ALERTS_PER_RUN = 10;
 const PAGE_SIZE = 2000;
@@ -37,13 +39,23 @@ export const getMaxCvssScore = (cve) => {
 };
 
 /**
+ * @param {number} score - CVSS base score
+ * @returns {{label: string, priority: string}} - Severity label and JSM priority for the score
+ */
+export const getSeverity = (score) => {
+  if (score >= CRITICAL_CVSS_SCORE) return { label: 'CRITICAL', priority: 'P5' };
+  if (score >= HIGH_CVSS_SCORE) return { label: 'HIGH', priority: 'P5' };
+  return { label: 'MEDIUM', priority: 'P5' };
+};
+
+/**
  * @param {object} cve - NVD CVE object
- * @returns {boolean} - True if the CVE is a non-rejected CVE scoring at or above the minimum score
+ * @returns {boolean} - True if the CVE is a non-rejected CVE scoring at or above the medium score
  */
 export const isRelevantCve = (cve) => {
   if (!cve?.id || /^rejected/i.test(cve.vulnStatus || '')) return false;
   const score = getMaxCvssScore(cve);
-  return score !== null && score >= MIN_CVSS_SCORE;
+  return score !== null && score >= MED_CVSS_SCORE;
 };
 
 /**
@@ -68,13 +80,13 @@ const getEnglishDescription = (cve) =>
  */
 export const buildAlert = (cve) => {
   const score = getMaxCvssScore(cve);
-  const critical = score >= CRITICAL_CVSS_SCORE;
+  const { label, priority } = getSeverity(score);
   const url = `https://nvd.nist.gov/vuln/detail/${cve.id}`;
   return {
-    message: `[${critical ? 'CRITICAL' : 'HIGH'}] ${cve.id} (CVSS ${score}) affects Keycloak`.slice(0, 130),
+    message: `[${label}] ${cve.id} (CVSS ${score}) affects Keycloak`.slice(0, 130),
     alias: cve.id,
     description: `${getEnglishDescription(cve)}\n\n${url}`,
-    priority: critical ? 'P1' : 'P2',
+    priority,
     source: 'kc-cron-job nvd-keycloak-cves',
     tags: ['keycloak', 'cve', 'nvd'],
     details: {

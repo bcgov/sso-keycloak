@@ -1,12 +1,12 @@
 # NVD Keycloak CVE alerts: JSM setup
 
-The [`nvd-keycloak-cves.js`](../nvd-keycloak-cves.js) cron job runs every hour (`0 * * * *`), queries the NVD API for CVEs mentioning "keycloak" that were last modified in the previous 3 hours, keeps those with a CVSS base score >= 7.0, and posts one alert per CVE to Jira Service Management (JSM).
+The [`nvd-keycloak-cves.js`](../nvd-keycloak-cves.js) cron job runs every hour (`0 * * * *`), queries the NVD API for CVEs mentioning "keycloak" that were last modified in the previous 3 hours, keeps those with a CVSS base score >= 4.0 (medium and above), and posts one alert per CVE to Jira Service Management (JSM).
 
 ## How it works
 
 - **Stateless:** the job stores nothing. The 3 hour window overlaps the hourly schedule, so a missed or failed run is covered by the next ones.
 - **Deduplication:** each alert is sent with `alias` = CVE ID (e.g. `CVE-2026-12345`). While an alert with that alias is open, JSM does not create a new one. It increments the existing alert's count instead. The same CVE therefore does not create multiple alerts across the overlapping runs or when NVD re-modifies the record.
-- **Priority:** CVSS >= 9.0 is `P1`, 7.0 to 8.9 is `P2`.
+- **Priority and message header:** CVSS >= 9.0 is `[CRITICAL]` / `P5`, 7.0 to 8.9 is `[HIGH]` / `P5`, 4.0 to 6.9 is `[MEDIUM]` / `P5`. The thresholds are `CRITICAL_CVSS_SCORE`, `HIGH_CVSS_SCORE` and `MED_CVSS_SCORE` in `utils/nvd-cves.js`.
 - **Unscored CVEs** (NVD "awaiting analysis") are skipped. When NVD scores them the record is modified again, so they alert at that point.
 - **Alert cap:** at most 10 alerts are sent per run (`MAX_ALERTS_PER_RUN` in `utils/nvd-cves.js`), highest CVSS first. If more CVEs match, the skipped CVE IDs are logged and posted to Rocket.Chat. Because the window overlaps, skipped CVEs are retried on the next runs only while they are still inside the 3 hour window.
 - **Failures:** NVD or JSM errors are posted to Rocket.Chat (`RC_WEBHOOK`) like the other cron jobs and the job exits non-zero.
@@ -29,8 +29,10 @@ JSM only deduplicates on `alias`, which the job always sets. To confirm:
 
 Optional but recommended policies (**Alert policies**):
 
-- Set priority from the payload (already `P1`/`P2`), so no override is needed.
-- Add a notification rule so `P1` pages immediately and `P2` notifies by email/chat.
+Until further notice all alerts have status P5 or informational.
+
+<!-- - Set priority from the payload (already `P1`/`P2`/`P3`), so no override is needed.
+- Add a notification rule so `P1` pages immediately and `P2`/`P3` notify by email/chat. -->
 
 ## 3. Store the credentials in OpenShift
 

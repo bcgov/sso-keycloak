@@ -7,7 +7,8 @@ import {
   limitAlerts,
   buildAlert,
   sendJsmAlert,
-  MAX_ALERTS_PER_RUN
+  MAX_ALERTS_PER_RUN,
+  MED_CVSS_SCORE
 } from './utils/nvd-cves.js';
 
 dotenv.config();
@@ -31,7 +32,7 @@ async function main() {
 
     const cves = await fetchKeycloakCves(window);
     const relevant = cves.filter(isRelevantCve);
-    console.info(`Found ${cves.length} CVEs, ${relevant.length} with CVSS >= 7.0`);
+    console.info(`Found ${cves.length} CVEs, ${relevant.length} with CVSS >= ${MED_CVSS_SCORE}`);
 
     const { selected, skipped } = limitAlerts(relevant);
     if (skipped.length > 0) {
