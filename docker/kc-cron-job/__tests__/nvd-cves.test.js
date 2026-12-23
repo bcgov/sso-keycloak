@@ -1,6 +1,13 @@
 import { vi, expect, describe, it, beforeEach } from 'vitest';
 import axios from 'axios';
-import { getTimeWindow, getMaxCvssScore, isRelevantCve, buildAlert, fetchKeycloakCves } from '../utils/nvd-cves.js';
+import {
+  getTimeWindow,
+  getMaxCvssScore,
+  isRelevantCve,
+  buildAlert,
+  fetchKeycloakCves,
+  limitAlerts
+} from '../utils/nvd-cves.js';
 
 vi.mock('axios');
 

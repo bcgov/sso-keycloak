@@ -3,6 +3,7 @@ import axios from 'axios';
 export const NVD_API_URL = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
 export const MIN_CVSS_SCORE = 7.0;
 export const CRITICAL_CVSS_SCORE = 9.0;
+export const MAX_ALERTS_PER_RUN = 10;
 const PAGE_SIZE = 2000;
 const MAX_ATTEMPTS = 3;
 const RETRY_STATUSES = [403, 429, 500, 502, 503, 504];

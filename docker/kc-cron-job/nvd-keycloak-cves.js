@@ -1,6 +1,14 @@
 import dotenv from 'dotenv';
 import { sendRcNotification, sanitizeError } from './helpers.js';
-import { getTimeWindow, fetchKeycloakCves, isRelevantCve, buildAlert, sendJsmAlert } from './utils/nvd-cves.js';
+import {
+  getTimeWindow,
+  fetchKeycloakCves,
+  isRelevantCve,
+  limitAlerts,
+  buildAlert,
+  sendJsmAlert,
+  MAX_ALERTS_PER_RUN
+} from './utils/nvd-cves.js';
 
 dotenv.config();
 
