@@ -7,7 +7,8 @@ COPY package.json yarn.lock tsconfig.json /e2e/
 ENV CI=1
 
 RUN npm install --global --ignore-scripts yarn@1.22.22 \
-    && yarn install --frozen-lockfile --ignore-engines
+    && yarn install --frozen-lockfile --ignore-engines --ignore-scripts \
+    && yarn cypress install
 
 COPY cypress.config.ts /e2e/
 
