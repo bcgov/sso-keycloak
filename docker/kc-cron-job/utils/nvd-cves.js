@@ -6,7 +6,7 @@ export const CRITICAL_CVSS_SCORE = 9.0;
 export const MAX_ALERTS_PER_RUN = 10;
 const PAGE_SIZE = 2000;
 const MAX_ATTEMPTS = 3;
-const RETRY_STATUSES = [403, 429, 500, 502, 503, 504];
+const RETRY_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -112,7 +112,7 @@ export const fetchKeycloakCves = async ({ start, end }) => {
         ({ data } = await axios.get(NVD_API_URL, { params, timeout: 30000 }));
         break;
       } catch (err) {
-        if (attempt >= MAX_ATTEMPTS || !RETRY_STATUSES.includes(err.response?.status)) throw err;
+        if (attempt >= MAX_ATTEMPTS || !RETRY_STATUSES.has(err.response?.status)) throw err;
         await sleep(attempt * 6000);
       }
     }
