@@ -1,0 +1,49 @@
+{{- if .Values.enableNvdKeycloakCves }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "..fullname" . }}-nvd-keycloak-cves
+  namespace: {{ .Values.namespace.nvdKeycloakCves }}
+  labels:
+    app.kubernetes.io/name: {{ include "..name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ include "..chart" . }}
+spec:
+  # hourly, each run checks the last 3 hours of NVD changes
+  schedule: "0 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ include "..name" . }}
+            app.kubernetes.io/instance: {{ .Release.Name }}
+        spec:
+          containers:
+            - name: {{ .Chart.Name }}
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command:
+                - node
+                - nvd-keycloak-cves.js
+              env:
+                - name: JSM_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: jsm-webhook-url
+                - name: JSM_API_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: jsm-api-key
+                - name: RC_WEBHOOK
+                  valueFrom:
+                    secretKeyRef:
+                      name: kc-cron-job-secret
+                      key: rc-webhook
+          restartPolicy: Never
+{{- end }}
